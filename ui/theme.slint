@@ -1,0 +1,226 @@
+export global Theme {
+    // Superficies
+    out property <color> win-bg: #202022;
+    out property <color> rail-bg: #19191b;
+    out property <color> card-bg: #262629;
+    out property <color> card-inner: #202024;
+    out property <color> card-hover: #2c2c30;
+    out property <color> btn-bg: #2b2b30;
+    out property <color> btn-hover: #34343b;
+    out property <color> tab-track: #18181a;
+    out property <color> tab-active: #2c2c31;
+
+    // Bordes
+    out property <color> border: #323236;
+    out property <color> border-subtle: #2a2a2e;
+
+    // Texto
+    out property <color> text: #f3f3f5;
+    out property <color> text-muted: #9d9da6;
+    out property <color> text-dim: #6f6f78;
+
+    // Semántica y acento
+    out property <color> accent: #E8573F;
+    out property <color> accent-hover: #D14630;
+    out property <color> accent-soft: #e8573f29;
+    out property <color> accent-text: #F49585;
+    out property <color> ok: #34d399;
+    out property <color> ok-soft: #34d39924;
+    out property <color> warn: #f59e0b;
+    out property <color> warn-soft: #f59e0b24;
+    out property <color> err: #f87171;
+    out property <color> err-soft: #f8717124;
+
+    // Radios y tipografía
+    out property <length> radius-card: 8px;
+    out property <length> radius-btn: 6px;
+    out property <string> font-ui: "Segoe UI Variable";
+    out property <string> font-mono: "Cascadia Mono";
+}
+
+export enum AppTab {
+    update,
+    backups,
+}
+
+export enum AppIndicator {
+    none,
+    available,
+    error,
+}
+
+export struct AppStripItem {
+    id: string,
+    initials: string,
+    icon: image,
+    has-icon: bool,
+    indicator: AppIndicator,
+    active: bool,
+}
+
+export enum AppViewMode {
+    summary,
+    steps,
+}
+
+export enum LatestVersionTone {
+    neutral,
+    available,
+    up-to-date,
+}
+
+export enum PillKind {
+    info,
+    ok,
+    warn,
+    err,
+}
+
+export enum StepState {
+    pending,
+    running,
+    completed,
+    warning,
+    failed,
+}
+
+export struct StepItemData {
+    title: string,
+    subtitle: string,
+    status: StepState,
+    show-progress: bool,
+    progress: float,
+    right-label: string,
+    show-process-banner: bool,
+    tech-detail: string,
+}
+
+export struct ProcessItemData {
+    name: string,
+    pid: int,
+}
+
+export struct BackupItemData {
+    id: string,
+    version: string,
+    date-text: string,
+    reason-text: string,
+    size-text: string,
+    is-latest: bool,
+    is-pinned: bool,
+}
+
+export struct ReleaseSummaryData {
+    title: string,
+    description: string,
+    package-value: string,
+    verification-value: string,
+    backup-value: string,
+    source-value: string,
+}
+
+export enum ButtonVariant {
+    normal,
+    primary,
+    warn,
+    ghost,
+}
+
+export component ActionButton inherits Rectangle {
+    in property <string> text;
+    in property <string> icon-commands: "";
+    in property <ButtonVariant> variant: ButtonVariant.normal;
+    in property <bool> compact: false;
+    in property <bool> enabled: true;
+    callback clicked();
+
+    property <bool> is-hovered: touch.has-hover && root.enabled;
+    property <bool> is-pressed: touch.pressed && root.enabled;
+
+    border-radius: Theme.radius-btn;
+    border-width: 1px;
+    opacity: root.enabled ? 1.0 : 0.45;
+
+    background: {
+        if (root.variant == ButtonVariant.primary) {
+            root.is-pressed ? #b93b27 : (root.is-hovered ? Theme.accent-hover : Theme.accent)
+        } else if (root.variant == ButtonVariant.warn) {
+            root.is-pressed ? #78350f : (root.is-hovered ? #92400e : #b45309)
+        } else if (root.variant == ButtonVariant.ghost) {
+            root.is-hovered ? Theme.btn-bg : transparent
+        } else {
+            root.is-pressed ? #26262b : (root.is-hovered ? Theme.btn-hover : Theme.btn-bg)
+        }
+    };
+
+    border-color: {
+        if (root.variant == ButtonVariant.primary) {
+            root.is-hovered ? Theme.accent-hover : Theme.accent
+        } else if (root.variant == ButtonVariant.warn) {
+            #d97706
+        } else if (root.variant == ButtonVariant.ghost) {
+            transparent
+        } else {
+            root.is-hovered ? #46464f : Theme.border
+        }
+    };
+
+    animate background { duration: 120ms; }
+    animate border-color { duration: 120ms; }
+
+    HorizontalLayout {
+        padding-left: root.compact ? 10px : (root.variant == ButtonVariant.ghost ? 10px : 14px);
+        padding-right: root.compact ? 10px : (root.variant == ButtonVariant.ghost ? 10px : 14px);
+        padding-top: root.compact ? 5px : 7px;
+        padding-bottom: root.compact ? 5px : 7px;
+        spacing: 6px;
+        alignment: center;
+
+        if root.icon-commands != "" : Rectangle {
+            width: 13px;
+
+            Path {
+                y: (parent.height - self.height) / 2;
+                width: 13px;
+                height: 13px;
+                viewbox-x: 0;
+                viewbox-y: 0;
+                viewbox-width: 24;
+                viewbox-height: 24;
+                stroke: label.color;
+                stroke-width: 1.6px;
+                stroke-line-cap: round;
+                stroke-line-join: round;
+                commands: root.icon-commands;
+            }
+        }
+
+        label := Text {
+            text: root.text;
+            font-family: Theme.font-ui;
+            font-size: root.compact ? 11.5px : 12.5px;
+            font-weight: 500;
+            vertical-alignment: center;
+            horizontal-alignment: center;
+            color: {
+                if (root.variant == ButtonVariant.primary || root.variant == ButtonVariant.warn) {
+                    #ffffff
+                } else if (root.variant == ButtonVariant.ghost) {
+                    root.is-hovered ? Theme.text : Theme.text-muted
+                } else {
+                    Theme.text
+                }
+            };
+        }
+    }
+
+    touch := TouchArea {
+        enabled: root.enabled;
+        mouse-cursor: root.enabled ? pointer : not-allowed;
+        clicked => {
+            if (root.enabled) {
+                root.clicked();
+            }
+        }
+    }
+}

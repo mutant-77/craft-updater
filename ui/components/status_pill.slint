@@ -1,0 +1,57 @@
+import { Theme, PillKind } from "../theme.slint";
+
+export component StatusPill inherits Rectangle {
+    in property <PillKind> kind: PillKind.info;
+    in property <string> text;
+
+    property <color> fg: {
+        if (root.kind == PillKind.ok) {
+            Theme.ok
+        } else if (root.kind == PillKind.warn) {
+            Theme.warn
+        } else if (root.kind == PillKind.err) {
+            Theme.err
+        } else {
+            Theme.accent-text
+        }
+    };
+
+    border-radius: 99px;
+    background: {
+        if (root.kind == PillKind.ok) {
+            Theme.ok-soft
+        } else if (root.kind == PillKind.warn) {
+            Theme.warn-soft
+        } else if (root.kind == PillKind.err) {
+            Theme.err-soft
+        } else {
+            Theme.accent-soft
+        }
+    };
+
+    HorizontalLayout {
+        padding-top: 4px;
+        padding-bottom: 4px;
+        padding-left: 10px;
+        padding-right: 10px;
+        spacing: 6px;
+        alignment: center;
+
+        Rectangle {
+            width: 6px;
+            height: 6px;
+            border-radius: 3px;
+            background: root.fg;
+            y: (parent.height - self.height) / 2;
+        }
+
+        Text {
+            text: root.text;
+            font-family: Theme.font-ui;
+            font-size: 11.5px;
+            font-weight: 600;
+            color: root.fg;
+            vertical-alignment: center;
+        }
+    }
+}

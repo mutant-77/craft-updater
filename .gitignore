@@ -1,0 +1,7 @@
+/target
+/apps
+craft-updater.toml
+*.pdb
+*.tmp
+*.bak
+.skills/

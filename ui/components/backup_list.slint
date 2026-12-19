@@ -1,0 +1,335 @@
+import { ScrollView } from "std-widgets.slint";
+import { Theme, BackupItemData, ActionButton, ButtonVariant } from "../theme.slint";
+
+component SmallTag inherits Rectangle {
+    in property <string> text;
+    in property <color> bg;
+    in property <color> fg;
+
+    background: root.bg;
+    border-radius: 4px;
+
+    HorizontalLayout {
+        padding-top: 1px;
+        padding-bottom: 1px;
+        padding-left: 6px;
+        padding-right: 6px;
+
+        Text {
+            text: root.text;
+            font-family: Theme.font-ui;
+            font-size: 10.5px;
+            font-weight: 600;
+            color: root.fg;
+            vertical-alignment: center;
+        }
+    }
+}
+
+component BackupIconButton inherits Rectangle {
+    in property <bool> pinned: false;
+    in property <bool> danger: false;
+    in property <bool> enabled: true;
+    in property <string> icon-commands;
+    in property <bool> fill-when-pinned: false;
+    callback clicked();
+
+    property <bool> is-hovered: touch.has-hover && root.enabled;
+
+    width: 28px;
+    height: 28px;
+    border-radius: 5px;
+    border-width: 1px;
+    opacity: root.enabled ? 1.0 : 0.45;
+
+    background: {
+        if (root.pinned) {
+            #f59e0b1a
+        } else if (root.danger && root.is-hovered) {
+            #f871711a
+        } else if (root.is-hovered) {
+            #323238
+        } else {
+            #27272c
+        }
+    };
+
+    border-color: {
+        if (root.pinned) {
+            #f59e0b59
+        } else if (root.danger && root.is-hovered) {
+            #f8717159
+        } else {
+            Theme.border-subtle
+        }
+    };
+
+    Path {
+        width: 13px;
+        height: 13px;
+        x: (parent.width - self.width) / 2;
+        y: (parent.height - self.height) / 2;
+        viewbox-x: 0;
+        viewbox-y: 0;
+        viewbox-width: 24;
+        viewbox-height: 24;
+        stroke-width: 2px;
+        stroke-line-cap: round;
+        stroke-line-join: round;
+        commands: root.icon-commands;
+        stroke: {
+            if (root.pinned) {
+                Theme.warn
+            } else if (root.danger && root.is-hovered) {
+                Theme.err
+            } else if (root.is-hovered) {
+                Theme.text
+            } else {
+                Theme.text-muted
+            }
+        };
+        fill: (root.pinned && root.fill-when-pinned) ? Theme.warn : transparent;
+    }
+
+    touch := TouchArea {
+        enabled: root.enabled;
+        mouse-cursor: root.enabled ? pointer : not-allowed;
+        clicked => {
+            if (root.enabled) {
+                root.clicked();
+            }
+        }
+    }
+}
+
+export component BackupList inherits VerticalLayout {
+    in property <[BackupItemData]> backups;
+    in property <string> total-size-text: "0 MB";
+    in property <int> max-unpinned: 5;
+    in property <bool> actions-enabled: true;
+
+    callback restore-backup(string);
+    callback toggle-pin-backup(string);
+    callback delete-backup(string);
+
+    private property <string> confirming-id: "";
+    private property <string> confirming-kind: "";
+
+    public function clear-confirmation() {
+        root.confirming-id = "";
+        root.confirming-kind = "";
+    }
+
+    changed actions-enabled => {
+        if (!root.actions-enabled) {
+            root.clear-confirmation();
+        }
+    }
+
+    // Cabecera fija
+    Rectangle {
+        background: #222226;
+
+        Rectangle {
+            x: 0;
+            y: parent.height - 1px;
+            width: parent.width;
+            height: 1px;
+            background: Theme.border-subtle;
+        }
+
+        HorizontalLayout {
+            padding-top: 10px;
+            padding-bottom: 10px;
+            padding-left: 16px;
+            padding-right: 16px;
+            alignment: space-between;
+
+            Text {
+                text: (root.backups.length == 1 ? "1 saved version · " : root.backups.length + " saved versions · ") + root.total-size-text;
+                font-family: Theme.font-ui;
+                font-size: 12px;
+                color: Theme.text-muted;
+                vertical-alignment: center;
+            }
+
+            Text {
+                text: "Retention: max. " + root.max-unpinned + " unpinned";
+                font-family: Theme.font-ui;
+                font-size: 12px;
+                color: Theme.text-muted;
+                vertical-alignment: center;
+            }
+        }
+    }
+
+    // Lista desplazable o estado vacío
+    ScrollView {
+        vertical-stretch: 1;
+
+        VerticalLayout {
+            padding-top: 14px;
+            padding-bottom: 14px;
+            padding-left: 16px;
+            padding-right: 16px;
+            spacing: 6px;
+            alignment: start;
+
+            if root.backups.length == 0 : VerticalLayout {
+                padding-top: 28px;
+                padding-bottom: 28px;
+                padding-left: 12px;
+                padding-right: 12px;
+
+                Text {
+                    text: "No saved backups yet. One will be created automatically on your next update.";
+                    font-family: Theme.font-ui;
+                    font-size: 12.5px;
+                    color: Theme.text-muted;
+                    horizontal-alignment: center;
+                    wrap: word-wrap;
+                }
+            }
+
+            for item in root.backups : Rectangle {
+                property <bool> row-hovered: row-touch.has-hover;
+                property <bool> is-confirming: root.actions-enabled && root.confirming-id == item.id;
+
+                background: row-hovered ? #232328 : Theme.card-inner;
+                border-width: 1px;
+                border-color: row-hovered ? #3f3f46 : Theme.border-subtle;
+                border-radius: 6px;
+
+                animate background { duration: 120ms; }
+                animate border-color { duration: 120ms; }
+
+                row-touch := TouchArea { }
+
+                HorizontalLayout {
+                    padding-top: 10px;
+                    padding-bottom: 10px;
+                    padding-left: 12px;
+                    padding-right: 12px;
+                    spacing: 12px;
+                    alignment: space-between;
+
+                    // Izquierda: versión, etiquetas y sublínea
+                    VerticalLayout {
+                        horizontal-stretch: 1;
+                        spacing: 3px;
+                        alignment: center;
+
+                        HorizontalLayout {
+                            spacing: 7px;
+                            alignment: start;
+
+                            Text {
+                                text: item.version;
+                                font-family: Theme.font-ui;
+                                font-size: 13.5px;
+                                font-weight: 600;
+                                color: Theme.text;
+                                vertical-alignment: center;
+                            }
+
+                            if item.is-latest : SmallTag {
+                                text: "Latest";
+                                bg: Theme.accent-soft;
+                                fg: Theme.accent-text;
+                            }
+
+                            if item.is-pinned : SmallTag {
+                                text: "Pinned";
+                                bg: Theme.warn-soft;
+                                fg: Theme.warn;
+                            }
+                        }
+
+                        Text {
+                            text: item.date-text + " · " + item.reason-text + " · " + item.size-text;
+                            font-family: Theme.font-ui;
+                            font-size: 11.5px;
+                            color: Theme.text-muted;
+                            overflow: elide;
+                        }
+                    }
+
+                    // Derecha: acciones normales o confirmación inline
+                    if !is-confirming : HorizontalLayout {
+                        spacing: 6px;
+                        alignment: end;
+
+                        ActionButton {
+                            text: "Restore";
+                            variant: ButtonVariant.normal;
+                            compact: true;
+                            enabled: root.actions-enabled;
+                            clicked => {
+                                root.confirming-id = item.id;
+                                root.confirming-kind = "restore";
+                            }
+                        }
+
+                        BackupIconButton {
+                            pinned: item.is-pinned;
+                            enabled: root.actions-enabled;
+                            fill-when-pinned: true;
+                            icon-commands: "M12 17v5M9 10.76a2 2 0 0 1-1.11 1.79l-1.78.9A2 2 0 0 0 5 15.24V16h14v-.76a2 2 0 0 0-1.11-1.79l-1.78-.9A2 2 0 0 1 15 10.76V7a1 1 0 0 1 1-1 2 2 0 0 0 0-4H8a2 2 0 0 0 0 4 1 1 0 0 1 1 1z";
+                            clicked => {
+                                root.toggle-pin-backup(item.id);
+                            }
+                        }
+
+                        BackupIconButton {
+                            danger: true;
+                            enabled: root.actions-enabled;
+                            icon-commands: "M3 6H21M19 6l-1 14a2 2 0 0 1-2 2H8a2 2 0 0 1-2-2L5 6M10 11v6M14 11v6";
+                            clicked => {
+                                root.confirming-id = item.id;
+                                root.confirming-kind = "delete";
+                            }
+                        }
+                    }
+
+                    if is-confirming : HorizontalLayout {
+                        spacing: 6px;
+                        alignment: end;
+
+                        Text {
+                            text: root.confirming-kind == "restore" ? "Restore?" : "Delete?";
+                            font-family: Theme.font-ui;
+                            font-size: 11.5px;
+                            font-weight: 600;
+                            color: root.confirming-kind == "delete" ? Theme.err : Theme.text;
+                            vertical-alignment: center;
+                        }
+
+                        ActionButton {
+                            text: "Confirm";
+                            variant: root.confirming-kind == "delete" ? ButtonVariant.primary : ButtonVariant.normal;
+                            compact: true;
+                            enabled: root.actions-enabled;
+                            clicked => {
+                                if (root.confirming-kind == "restore") {
+                                    root.restore-backup(item.id);
+                                } else if (root.confirming-kind == "delete") {
+                                    root.delete-backup(item.id);
+                                }
+                                root.clear-confirmation();
+                            }
+                        }
+
+                        ActionButton {
+                            text: "Cancel";
+                            variant: ButtonVariant.ghost;
+                            compact: true;
+                            clicked => {
+                                root.clear-confirmation();
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}

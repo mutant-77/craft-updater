@@ -1,0 +1,65 @@
+import { Theme, ProcessItemData, ActionButton, ButtonVariant } from "../theme.slint";
+
+export component ProcessBanner inherits Rectangle {
+    in property <string> app-name: "";
+    in property <[ProcessItemData]> processes;
+    callback close-and-continue();
+    callback cancel();
+
+    background: #1e1c18;
+    border-width: 1px;
+    border-color: #f59e0b59;
+    border-radius: 6px;
+
+    VerticalLayout {
+        padding-top: 10px;
+        padding-bottom: 10px;
+        padding-left: 12px;
+        padding-right: 12px;
+        spacing: 8px;
+
+        Text {
+            text: "Closing them will force " + (root.app-name != "" ? root.app-name : "the application") + " to exit.";
+            font-family: Theme.font-ui;
+            font-size: 11.5px;
+            color: #e5d5b5;
+            wrap: word-wrap;
+        }
+
+        VerticalLayout {
+            spacing: 3px;
+
+            for proc in root.processes : Text {
+                text: "• " + proc.name + " (PID " + proc.pid + ")";
+                font-family: Theme.font-mono;
+                font-size: 11.5px;
+                color: Theme.text-muted;
+                overflow: elide;
+            }
+        }
+
+        HorizontalLayout {
+            padding-top: 2px;
+            spacing: 8px;
+            alignment: start;
+
+            ActionButton {
+                text: "Close processes and continue";
+                variant: ButtonVariant.warn;
+                compact: true;
+                clicked => {
+                    root.close-and-continue();
+                }
+            }
+
+            ActionButton {
+                text: "Cancel";
+                variant: ButtonVariant.normal;
+                compact: true;
+                clicked => {
+                    root.cancel();
+                }
+            }
+        }
+    }
+}

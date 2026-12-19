@@ -1,0 +1,361 @@
+import { Theme, LatestVersionTone, ActionButton, ButtonVariant } from "../theme.slint";
+
+component RailMenuItem inherits Rectangle {
+    in property <string> text;
+    in property <bool> enabled: true;
+    in property <bool> danger: false;
+    callback clicked();
+
+    height: 26px;
+    border-radius: 5px;
+    background: (root.enabled && touch.has-hover) ? Theme.card-hover : transparent;
+
+    Text {
+        x: 10px;
+        width: parent.width - 20px;
+        height: parent.height;
+        text: root.text;
+        font-family: Theme.font-ui;
+        font-size: 12px;
+        color: !root.enabled ? Theme.text-dim : (root.danger ? Theme.err : Theme.text);
+        vertical-alignment: center;
+    }
+
+    touch := TouchArea {
+        enabled: root.enabled;
+        mouse-cursor: root.enabled ? pointer : default;
+        clicked => {
+            root.clicked();
+        }
+    }
+}
+
+export component LeftRail inherits Rectangle {
+    in property <string> app-id: "";
+    in property <bool> has-apps: true;
+    in property <bool> manageable: false;
+    in property <bool> busy: false;
+    in property <bool> menu-locked: false;
+    in property <string> manage-error: "";
+    in-out property <bool> menu-open: false;
+    in-out property <bool> confirm-remove: false;
+    callback edit-app();
+    callback export-app();
+    callback remove-app();
+
+    changed app-id => {
+        root.menu-open = false;
+        root.confirm-remove = false;
+    }
+
+    in property <string> app-name: "";
+    in property <string> protected-text: "Nothing protected";
+    in property <bool> has-preserve: false;
+    in property <image> app-icon;
+    in property <bool> has-app-icon: false;
+    in property <string> app-initials: "";
+    in property <string> installed-version: "—";
+    in property <string> latest-version: "—";
+    in property <LatestVersionTone> latest-tone: LatestVersionTone.neutral;
+
+    width: 224px;
+    background: Theme.rail-bg;
+
+    // Borde derecho de 1px
+    Rectangle {
+        x: parent.width - 1px;
+        y: 0;
+        width: 1px;
+        height: parent.height;
+        background: Theme.border-subtle;
+    }
+
+    VerticalLayout {
+        padding-top: 24px;
+        padding-left: 20px;
+        padding-right: 20px;
+        padding-bottom: 18px;
+        alignment: space-between;
+
+        // Bloque superior de marca
+        VerticalLayout {
+            padding-top: 8px;
+            alignment: start;
+
+            HorizontalLayout {
+                alignment: center;
+
+                Rectangle {
+                    width: 112px;
+                    height: 112px;
+                    border-radius: 22px;
+                    background: #232327;
+                    border-width: 1px;
+                    border-color: #323238;
+                    clip: true;
+
+                    if root.has-app-icon : Image {
+                        width: 72px;
+                        height: 72px;
+                        x: (parent.width - self.width) / 2;
+                        y: (parent.height - self.height) / 2;
+                        source: root.app-icon;
+                        image-fit: contain;
+                    }
+
+                    if !root.has-app-icon : Text {
+                        text: root.app-initials;
+                        font-family: Theme.font-ui;
+                        font-size: 36px;
+                        font-weight: 700;
+                        color: Theme.text;
+                        horizontal-alignment: center;
+                        vertical-alignment: center;
+                        width: 100%;
+                        height: 100%;
+                    }
+                }
+            }
+
+            Rectangle { height: 16px; }
+
+            HorizontalLayout {
+                spacing: 4px;
+                alignment: center;
+
+                Text {
+                    text: root.app-name;
+                    font-family: Theme.font-ui;
+                    font-size: 17px;
+                    font-weight: 600;
+                    letter-spacing: -0.17px;
+                    color: Theme.text;
+                    horizontal-alignment: center;
+                    vertical-alignment: center;
+                    overflow: elide;
+                }
+
+                if root.has-apps : Rectangle {
+                    width: 24px;
+                    height: 24px;
+                    border-radius: 5px;
+                    background: (root.menu-open || more-touch.has-hover) && !root.busy && !root.menu-locked ? Theme.card-hover : transparent;
+
+                    for i in 3 : Rectangle {
+                        x: 5px + i * 5.5px;
+                        y: (parent.height - self.height) / 2;
+                        width: 3px;
+                        height: 3px;
+                        border-radius: 1.5px;
+                        background: (root.busy || root.menu-locked) ? Theme.text-dim : Theme.text-muted;
+                    }
+
+                    more-touch := TouchArea {
+                        enabled: !root.busy && !root.menu-locked;
+                        mouse-cursor: pointer;
+                        clicked => {
+                            root.confirm-remove = false;
+                            root.menu-open = !root.menu-open;
+                        }
+                    }
+                }
+            }
+
+            Rectangle { height: 2px; }
+
+            Text {
+                text: "Portable app";
+                font-family: Theme.font-ui;
+                font-size: 12px;
+                color: Theme.text-muted;
+                horizontal-alignment: center;
+            }
+
+            if root.manage-error != "" : Text {
+                text: root.manage-error;
+                font-family: Theme.font-ui;
+                font-size: 11px;
+                color: Theme.err;
+                horizontal-alignment: center;
+                wrap: word-wrap;
+            }
+
+            if root.has-apps && root.menu-open && !root.confirm-remove : VerticalLayout {
+                padding-top: 8px;
+
+                RailMenuItem {
+                    text: "Edit";
+                    enabled: root.manageable && !root.busy && !root.menu-locked;
+                    clicked => {
+                        root.menu-open = false;
+                        root.edit-app();
+                    }
+                }
+
+                RailMenuItem {
+                    text: "Export JSON";
+                    enabled: root.manageable && !root.busy && !root.menu-locked;
+                    clicked => {
+                        root.menu-open = false;
+                        root.export-app();
+                    }
+                }
+
+                RailMenuItem {
+                    text: "Remove";
+                    danger: true;
+                    enabled: !root.busy && !root.menu-locked;
+                    clicked => {
+                        root.confirm-remove = true;
+                    }
+                }
+            }
+
+            if root.has-apps && root.confirm-remove : Rectangle {
+                background: Theme.card-inner;
+                border-width: 1px;
+                border-color: #f8717159;
+                border-radius: Theme.radius-btn;
+
+                VerticalLayout {
+                    padding: 8px;
+                    spacing: 8px;
+
+                    Text {
+                        text: "Remove " + root.app-name + "? The folder and its backups will not be deleted.";
+                        font-family: Theme.font-ui;
+                        font-size: 11.5px;
+                        color: Theme.text;
+                        horizontal-alignment: center;
+                        wrap: word-wrap;
+                    }
+
+                    HorizontalLayout {
+                        spacing: 6px;
+                        alignment: center;
+
+                        ActionButton {
+                            text: "Remove";
+                            variant: ButtonVariant.normal;
+                            compact: true;
+                            enabled: !root.busy;
+                            clicked => {
+                                root.confirm-remove = false;
+                                root.menu-open = false;
+                                root.remove-app();
+                            }
+                        }
+
+                        ActionButton {
+                            text: "Cancel";
+                            variant: ButtonVariant.ghost;
+                            compact: true;
+                            clicked => {
+                                root.confirm-remove = false;
+                                root.menu-open = false;
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        // Bloque inferior: versiones + indicador de protección
+        VerticalLayout {
+            spacing: 10px;
+
+            Rectangle {
+                background: Theme.card-inner;
+                border-width: 1px;
+                border-color: Theme.border-subtle;
+                border-radius: Theme.radius-card;
+
+                VerticalLayout {
+                    padding-top: 10px;
+                    padding-bottom: 10px;
+                    padding-left: 12px;
+                    padding-right: 12px;
+                    spacing: 7px;
+
+                    HorizontalLayout {
+                        alignment: space-between;
+
+                        Text {
+                            text: "Installed";
+                            font-family: Theme.font-ui;
+                            font-size: 12px;
+                            color: Theme.text-dim;
+                            vertical-alignment: center;
+                        }
+
+                        Text {
+                            text: root.installed-version;
+                            font-family: Theme.font-ui;
+                            font-size: 12px;
+                            font-weight: 600;
+                            color: Theme.text;
+                            vertical-alignment: center;
+                        }
+                    }
+
+                    HorizontalLayout {
+                        alignment: space-between;
+
+                        Text {
+                            text: "Latest";
+                            font-family: Theme.font-ui;
+                            font-size: 12px;
+                            color: Theme.text-dim;
+                            vertical-alignment: center;
+                        }
+
+                        Text {
+                            text: root.latest-version;
+                            font-family: Theme.font-ui;
+                            font-size: 12px;
+                            font-weight: 600;
+                            vertical-alignment: center;
+                            color: {
+                                if (root.latest-tone == LatestVersionTone.available) {
+                                    Theme.accent-text
+                                } else if (root.latest-tone == LatestVersionTone.up-to-date) {
+                                    Theme.ok
+                                } else {
+                                    Theme.text
+                                }
+                            };
+                        }
+                    }
+                }
+            }
+
+            HorizontalLayout {
+                spacing: 6px;
+                alignment: start;
+
+                if root.has-preserve : Path {
+                    width: 13px;
+                    height: 13px;
+                    viewbox-x: 0;
+                    viewbox-y: 0;
+                    viewbox-width: 24;
+                    viewbox-height: 24;
+                    stroke: Theme.ok;
+                    stroke-width: 2.2px;
+                    stroke-line-cap: round;
+                    stroke-line-join: round;
+                    commands: "M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z";
+                }
+
+                Text {
+                    text: root.protected-text;
+                    font-family: Theme.font-ui;
+                    font-size: 11px;
+                    color: Theme.text-dim;
+                    vertical-alignment: center;
+                    overflow: elide;
+                }
+            }
+        }
+    }
+}

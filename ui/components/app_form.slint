@@ -1,0 +1,651 @@
+import { ScrollView } from "std-widgets.slint";
+import { Theme, ActionButton, ButtonVariant } from "../theme.slint";
+
+export enum AppFormMode {
+    manual,
+    import-json,
+}
+
+export struct FormCheckItem {
+    label: string,
+    checked: bool,
+}
+
+export global FormBridge {
+    in property <AppFormMode> mode: AppFormMode.manual;
+    in property <bool> editing: false;
+    in property <string> error-text: "";
+
+    in property <string> import-name: "";
+    in property <string> import-repo: "";
+    in property <string> import-asset: "";
+    in property <string> import-preserve: "";
+
+    in-out property <string> repo-text: "";
+    in-out property <string> name-text: "";
+    in property <string> id-text: "";
+    in property <bool> querying: false;
+    in property <string> tag-text: "";
+    in property <[string]> assets: [];
+    in property <string> selected-asset: "";
+    in property <string> current-asset: "";
+    in property <[string]> exes: [];
+    in property <string> selected-exe: "";
+    in property <string> exe-version-text: "";
+    in property <bool> exe-required: false;
+    in property <string> new-exe: "";
+    in property <bool> fixed-name: false;
+    in property <[FormCheckItem]> preserve-items: [];
+
+    in property <string> folder-text: "";
+    in property <bool> has-folder: false;
+    in property <string> protected-text: "Nothing";
+    in property <bool> can-save: false;
+    in property <string> missing-text: "";
+
+    callback cancel();
+    callback back();
+    callback choose-import-json();
+    callback repo-edited(string);
+    callback name-edited(string);
+    callback query-repo();
+    callback select-asset(string);
+    callback pick-folder();
+    callback select-exe(string);
+    callback toggle-preserve(string);
+    callback save();
+}
+
+component FormLabel inherits Text {
+    font-family: Theme.font-ui;
+    font-size: 11.5px;
+    font-weight: 600;
+    color: Theme.text-muted;
+}
+
+component FormInput inherits Rectangle {
+    in-out property <string> text;
+    in property <string> placeholder: "";
+    callback edited(string);
+
+    height: 32px;
+    border-radius: Theme.radius-btn;
+    border-width: 1px;
+    border-color: input.has-focus ? Theme.accent : Theme.border;
+    background: Theme.card-inner;
+
+    if root.text == "" && root.placeholder != "" : Text {
+        x: 10px;
+        width: parent.width - 20px;
+        height: parent.height;
+        text: root.placeholder;
+        font-family: Theme.font-ui;
+        font-size: 12px;
+        color: Theme.text-dim;
+        vertical-alignment: center;
+    }
+
+    input := TextInput {
+        x: 10px;
+        width: parent.width - 20px;
+        height: parent.height;
+        text <=> root.text;
+        single-line: true;
+        font-family: Theme.font-ui;
+        font-size: 12px;
+        color: Theme.text;
+        selection-background-color: Theme.accent-soft;
+        vertical-alignment: center;
+        edited => {
+            root.edited(self.text);
+        }
+    }
+}
+
+component SelectableRow inherits Rectangle {
+    in property <string> label;
+    in property <string> badge: "";
+    in property <bool> selected: false;
+    callback clicked();
+
+    height: 30px;
+    border-radius: 5px;
+    border-width: 1px;
+    border-color: root.selected ? Theme.accent : (touch.has-hover ? #46464f : Theme.border-subtle);
+    background: root.selected ? #2a2426 : (touch.has-hover ? Theme.card-hover : Theme.card-inner);
+
+    HorizontalLayout {
+        padding-left: 10px;
+        padding-right: 10px;
+        spacing: 8px;
+
+        Rectangle {
+            width: 12px;
+            border-radius: 6px;
+            height: 12px;
+            y: (parent.height - self.height) / 2;
+            border-width: 1.5px;
+            border-color: root.selected ? Theme.accent : Theme.text-dim;
+            background: root.selected ? Theme.accent : transparent;
+        }
+
+        Text {
+            text: root.label;
+            font-family: Theme.font-mono;
+            font-size: 11.5px;
+            color: root.selected ? Theme.text : Theme.text-muted;
+            vertical-alignment: center;
+            overflow: elide;
+            horizontal-stretch: 1;
+        }
+
+        if root.badge != "" : Text {
+            text: root.badge;
+            font-family: Theme.font-ui;
+            font-size: 11px;
+            color: Theme.ok;
+            vertical-alignment: center;
+        }
+    }
+
+    touch := TouchArea {
+        mouse-cursor: pointer;
+        clicked => {
+            root.clicked();
+        }
+    }
+}
+
+component CheckRow inherits Rectangle {
+    in property <string> label;
+    in property <bool> checked: false;
+    callback toggled();
+
+    height: 28px;
+    border-radius: 5px;
+    border-width: 1px;
+    border-color: root.checked ? #34d39959 : (touch.has-hover ? #46464f : Theme.border-subtle);
+    background: root.checked ? #1c2824 : (touch.has-hover ? Theme.card-hover : Theme.card-inner);
+
+    HorizontalLayout {
+        padding-left: 10px;
+        padding-right: 10px;
+        spacing: 8px;
+
+        Rectangle {
+            width: 14px;
+            height: 14px;
+            y: (parent.height - self.height) / 2;
+            border-radius: 3px;
+            border-width: 1.5px;
+            border-color: root.checked ? Theme.ok : Theme.text-dim;
+            background: root.checked ? Theme.ok : transparent;
+
+            if root.checked : Text {
+                text: "✓";
+                font-size: 10px;
+                font-weight: 700;
+                color: #111113;
+                horizontal-alignment: center;
+                vertical-alignment: center;
+                width: 100%;
+                height: 100%;
+            }
+        }
+
+        Text {
+            text: root.label;
+            font-family: Theme.font-mono;
+            font-size: 11.5px;
+            color: root.checked ? Theme.text : Theme.text-muted;
+            vertical-alignment: center;
+            overflow: elide;
+        }
+    }
+
+    touch := TouchArea {
+        mouse-cursor: pointer;
+        clicked => {
+            root.toggled();
+        }
+    }
+}
+
+component InfoRow inherits HorizontalLayout {
+    in property <string> label;
+    in property <string> value;
+    in property <bool> mono: false;
+
+    spacing: 8px;
+
+    Text {
+        text: root.label;
+        width: 70px;
+        font-family: Theme.font-ui;
+        font-size: 12px;
+        color: Theme.text-muted;
+    }
+
+    Text {
+        text: root.value;
+        font-family: root.mono ? Theme.font-mono : Theme.font-ui;
+        font-size: root.mono ? 11.5px : 12px;
+        color: Theme.text;
+        wrap: word-wrap;
+    }
+}
+
+export component AppForm inherits VerticalLayout {
+    padding-top: 16px;
+    padding-left: 20px;
+    padding-right: 20px;
+    padding-bottom: 18px;
+    spacing: 12px;
+
+    HorizontalLayout {
+        alignment: space-between;
+
+        Text {
+            text: FormBridge.editing ? "Edit app" : "Add app";
+            font-family: Theme.font-ui;
+            font-size: 16px;
+            font-weight: 600;
+            color: Theme.text;
+            vertical-alignment: center;
+        }
+
+        HorizontalLayout {
+            spacing: 6px;
+
+            if !FormBridge.editing && FormBridge.mode == AppFormMode.manual : ActionButton {
+                text: "Import JSON…";
+                variant: ButtonVariant.normal;
+                compact: true;
+                clicked => {
+                    FormBridge.choose-import-json();
+                }
+            }
+
+            if FormBridge.mode == AppFormMode.import-json : ActionButton {
+                text: "← Back";
+                variant: ButtonVariant.ghost;
+                compact: true;
+                clicked => {
+                    FormBridge.back();
+                }
+            }
+
+            ActionButton {
+                text: "Cancel";
+                variant: ButtonVariant.ghost;
+                compact: true;
+                clicked => {
+                    FormBridge.cancel();
+                }
+            }
+        }
+    }
+
+    if FormBridge.error-text != "" : Rectangle {
+        background: Theme.err-soft;
+        border-width: 1px;
+        border-color: #f8717159;
+        border-radius: Theme.radius-btn;
+
+        HorizontalLayout {
+            padding: 8px;
+            padding-left: 12px;
+            padding-right: 12px;
+
+            Text {
+                text: FormBridge.error-text;
+                font-family: Theme.font-ui;
+                font-size: 12px;
+                color: Theme.err;
+                wrap: word-wrap;
+            }
+        }
+    }
+
+    Rectangle {
+        vertical-stretch: 1;
+        background: Theme.card-bg;
+        border-width: 1px;
+        border-color: Theme.border;
+        border-radius: Theme.radius-card;
+        clip: true;
+
+        scroll := ScrollView {
+            x: 0;
+            y: 0;
+            width: parent.width;
+            height: parent.height;
+
+            VerticalLayout {
+                padding: 16px;
+                spacing: 12px;
+                alignment: start;
+
+                if FormBridge.mode == AppFormMode.import-json : Rectangle {
+                    background: Theme.card-inner;
+                    border-width: 1px;
+                    border-color: Theme.border-subtle;
+                    border-radius: Theme.radius-btn;
+
+                    VerticalLayout {
+                        padding: 12px;
+                        spacing: 6px;
+
+                        InfoRow { label: "Name"; value: FormBridge.import-name; }
+                        InfoRow { label: "Repo"; value: FormBridge.import-repo; mono: true; }
+                        InfoRow { label: "Asset"; value: FormBridge.import-asset; mono: true; }
+                        InfoRow { label: "Preserve"; value: FormBridge.import-preserve; }
+                    }
+                }
+
+                VerticalLayout {
+                    spacing: 5px;
+
+                    FormLabel { text: "App folder"; }
+
+                    HorizontalLayout {
+                        spacing: 8px;
+
+                        ActionButton {
+                            text: "Choose folder…";
+                            variant: ButtonVariant.normal;
+                            clicked => {
+                                FormBridge.pick-folder();
+                            }
+                        }
+
+                        Text {
+                            horizontal-stretch: 1;
+                            text: FormBridge.has-folder ? FormBridge.folder-text : "No folder selected";
+                            font-family: FormBridge.has-folder ? Theme.font-mono : Theme.font-ui;
+                            font-size: 11.5px;
+                            color: FormBridge.has-folder ? Theme.text : Theme.text-dim;
+                            vertical-alignment: center;
+                            overflow: elide;
+                        }
+                    }
+                }
+
+                if FormBridge.mode == AppFormMode.manual && FormBridge.has-folder : VerticalLayout {
+                    spacing: 12px;
+
+                    VerticalLayout {
+                        spacing: 5px;
+
+                        HorizontalLayout {
+                            spacing: 6px;
+                            alignment: start;
+
+                            FormLabel {
+                                text: "Executable (.exe)";
+                                vertical-alignment: center;
+                            }
+
+                            Text {
+                                text: FormBridge.exe-required ? "required: the package is an .exe" : "optional";
+                                font-family: Theme.font-ui;
+                                font-size: 11px;
+                                color: FormBridge.exe-required ? Theme.warn : Theme.text-dim;
+                                vertical-alignment: center;
+                            }
+                        }
+
+                        if FormBridge.exes.length == 0 : Text {
+                            text: "No .exe files in this folder.";
+                            font-family: Theme.font-ui;
+                            font-size: 11.5px;
+                            color: FormBridge.exe-required ? Theme.err : Theme.text-dim;
+                        }
+
+                        for exe in FormBridge.exes : SelectableRow {
+                            label: exe;
+                            badge: exe == FormBridge.new-exe ? "new" : "";
+                            selected: exe == FormBridge.selected-exe;
+                            clicked => {
+                                FormBridge.select-exe(exe);
+                            }
+                        }
+
+                        if FormBridge.selected-exe != "" : Text {
+                            text: ".exe version: " + FormBridge.exe-version-text;
+                            font-family: Theme.font-ui;
+                            font-size: 11.5px;
+                            color: Theme.text-muted;
+                        }
+                    }
+
+                    VerticalLayout {
+                        spacing: 5px;
+
+                        FormLabel { text: "Keep when updating: your data and settings, not program files"; }
+
+                        if FormBridge.preserve-items.length == 0 : Text {
+                            text: "No other files in this folder.";
+                            font-family: Theme.font-ui;
+                            font-size: 11.5px;
+                            color: Theme.text-dim;
+                        }
+
+                        for item in FormBridge.preserve-items : CheckRow {
+                            label: item.label;
+                            checked: item.checked;
+                            toggled => {
+                                FormBridge.toggle-preserve(item.label);
+                            }
+                        }
+
+                        if FormBridge.exe-required || FormBridge.preserve-items.length == 0 : Text {
+                            text: "If the app later saves settings in this folder, open Edit and check them here; otherwise the next update will delete them.";
+                            font-family: Theme.font-ui;
+                            font-size: 11.5px;
+                            color: Theme.warn;
+                            wrap: word-wrap;
+                        }
+                    }
+                }
+
+                if FormBridge.mode == AppFormMode.manual && FormBridge.has-folder : repo-block := VerticalLayout {
+                    spacing: 12px;
+
+                    // Al llegar la release, baja hasta los paquetes.
+                    property <string> tag: FormBridge.tag-text;
+                    property <bool> reveal: false;
+                    changed tag => {
+                        repo-block.reveal = repo-block.tag != "";
+                    }
+                    Timer {
+                        interval: 60ms;
+                        running: repo-block.reveal;
+                        triggered => {
+                            repo-block.reveal = false;
+                            scroll.content-y = -min(repo-block.y, max(0px, scroll.content-height - scroll.visible-height));
+                        }
+                    }
+
+                    VerticalLayout {
+                        spacing: 5px;
+
+                        FormLabel { text: "GitHub repository (where updates come from)"; }
+
+                        HorizontalLayout {
+                            spacing: 8px;
+
+                            FormInput {
+                                horizontal-stretch: 1;
+                                text <=> FormBridge.repo-text;
+                                placeholder: "owner/name or GitHub link";
+                                edited(t) => {
+                                    FormBridge.repo-edited(t);
+                                }
+                            }
+
+                            ActionButton {
+                                text: FormBridge.querying ? "Looking up…" : "Look up";
+                                variant: ButtonVariant.normal;
+                                enabled: !FormBridge.querying && FormBridge.repo-text != "";
+                                clicked => {
+                                    FormBridge.query-repo();
+                                }
+                            }
+                        }
+                    }
+
+                    if FormBridge.current-asset != "" : Text {
+                        text: "Current package: " + FormBridge.current-asset + " (look up to change)";
+                        font-family: Theme.font-ui;
+                        font-size: 11.5px;
+                        color: Theme.text-muted;
+                        wrap: word-wrap;
+                    }
+
+                    if FormBridge.tag-text != "" : VerticalLayout {
+                        spacing: 6px;
+
+                        HorizontalLayout {
+                            spacing: 8px;
+                            alignment: start;
+
+                            FormLabel {
+                                text: "Release package";
+                                vertical-alignment: center;
+                            }
+
+                            Text {
+                                text: FormBridge.tag-text;
+                                font-family: Theme.font-mono;
+                                font-size: 11px;
+                                color: Theme.ok;
+                                vertical-alignment: center;
+                            }
+                        }
+
+                        if FormBridge.assets.length == 0 : Text {
+                            text: "The latest release has no .zip or .exe files.";
+                            font-family: Theme.font-ui;
+                            font-size: 12px;
+                            color: Theme.warn;
+                        }
+
+                        for asset in FormBridge.assets : SelectableRow {
+                            label: asset;
+                            selected: asset == FormBridge.selected-asset;
+                            clicked => {
+                                FormBridge.select-asset(asset);
+                            }
+                        }
+                    }
+
+                    if FormBridge.fixed-name : Text {
+                        text: "Version not found in this file name: updates only work if every release uses this same name.";
+                        font-family: Theme.font-ui;
+                        font-size: 11.5px;
+                        color: Theme.text-muted;
+                        wrap: word-wrap;
+                    }
+
+                    HorizontalLayout {
+                        spacing: 10px;
+
+                        VerticalLayout {
+                            horizontal-stretch: 1;
+                            spacing: 5px;
+
+                            FormLabel { text: "Display name"; }
+
+                            FormInput {
+                                text <=> FormBridge.name-text;
+                                placeholder: "App name";
+                                edited(t) => {
+                                    FormBridge.name-edited(t);
+                                }
+                            }
+                        }
+
+                        VerticalLayout {
+                            width: 160px;
+                            spacing: 5px;
+
+                            FormLabel { text: "ID"; }
+
+                            Rectangle {
+                                height: 32px;
+                                border-radius: Theme.radius-btn;
+                                border-width: 1px;
+                                border-color: Theme.border-subtle;
+                                background: Theme.tab-track;
+
+                                Text {
+                                    x: 10px;
+                                    width: parent.width - 20px;
+                                    height: parent.height;
+                                    text: FormBridge.id-text != "" ? FormBridge.id-text : "—";
+                                    font-family: Theme.font-mono;
+                                    font-size: 11.5px;
+                                    color: Theme.text-dim;
+                                    vertical-alignment: center;
+                                    overflow: elide;
+                                }
+                            }
+                        }
+                    }
+                }
+
+                if FormBridge.has-folder : Rectangle {
+                    background: #1e1c18;
+                    border-width: 1px;
+                    border-color: #f59e0b59;
+                    border-radius: Theme.radius-btn;
+
+                    VerticalLayout {
+                        padding: 10px;
+                        spacing: 4px;
+
+                        Text {
+                            text: "Everything not listed in preserve will be deleted when updating.";
+                            font-family: Theme.font-ui;
+                            font-size: 12px;
+                            font-weight: 600;
+                            color: Theme.warn;
+                            wrap: word-wrap;
+                        }
+
+                        Text {
+                            text: "Protected: " + FormBridge.protected-text;
+                            font-family: Theme.font-ui;
+                            font-size: 11.5px;
+                            color: Theme.text-muted;
+                            wrap: word-wrap;
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    if FormBridge.has-folder : HorizontalLayout {
+        spacing: 12px;
+
+        Text {
+            horizontal-stretch: 1;
+            text: FormBridge.missing-text;
+            font-family: Theme.font-ui;
+            font-size: 11.5px;
+            color: Theme.text-muted;
+            vertical-alignment: center;
+            overflow: elide;
+        }
+        ActionButton {
+            text: FormBridge.editing ? "Got it, save" : "Got it, add";
+            variant: ButtonVariant.warn;
+            enabled: FormBridge.can-save;
+            clicked => {
+                FormBridge.save();
+            }
+        }
+    }
+}

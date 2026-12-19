@@ -1,0 +1,328 @@
+import { Theme, StepState, StepItemData, ProcessItemData } from "../theme.slint";
+import { ProcessBanner } from "process_banner.slint";
+
+component StepRow inherits Rectangle {
+    in property <string> app-name: "";
+    in property <StepItemData> item;
+    in property <[ProcessItemData]> processes;
+    callback close-processes-and-continue();
+    callback cancel-processes-action();
+
+    private property <bool> details-open: false;
+
+    border-radius: 6px;
+    border-width: 1px;
+
+    background: {
+        if (root.item.status == StepState.running) {
+            #e8573f14
+        } else if (root.item.status == StepState.warning) {
+            #f59e0b14
+        } else if (root.item.status == StepState.failed) {
+            #f8717114
+        } else {
+            transparent
+        }
+    };
+
+    border-color: {
+        if (root.item.status == StepState.running) {
+            #e8573f38
+        } else if (root.item.status == StepState.warning) {
+            #f59e0b42
+        } else if (root.item.status == StepState.failed) {
+            #f8717147
+        } else {
+            transparent
+        }
+    };
+
+    HorizontalLayout {
+        padding-top: 8px;
+        padding-bottom: 8px;
+        padding-left: 10px;
+        padding-right: 10px;
+        spacing: 10px;
+        alignment: start;
+
+        // Columna izquierda: icono de estado (22px)
+        Rectangle {
+            width: 22px;
+            height: 20px;
+
+            // Pending: punto gris
+            if root.item.status == StepState.pending : Rectangle {
+                width: 8px;
+                height: 8px;
+                x: (parent.width - self.width) / 2;
+                y: (parent.height - self.height) / 2;
+                border-radius: 4px;
+                border-width: 1.5px;
+                border-color: #52525b;
+            }
+
+            // Running: spinner determinista animado únicamente cuando está activo
+            if root.item.status == StepState.running : Rectangle {
+                width: 15px;
+                height: 15px;
+                x: (parent.width - self.width) / 2;
+                y: (parent.height - self.height) / 2;
+
+                property <angle> spin-angle: mod(animation-tick() / 1ms, 800) / 800 * 360deg;
+
+                Path {
+                    width: parent.width;
+                    height: parent.height;
+                    viewbox-x: 0;
+                    viewbox-y: 0;
+                    viewbox-width: 16;
+                    viewbox-height: 16;
+                    stroke: #e8573f40;
+                    stroke-width: 2px;
+                    commands: "M8 2A6 6 0 1 0 8 14A6 6 0 1 0 8 2Z";
+                }
+
+                Path {
+                    width: parent.width;
+                    height: parent.height;
+                    viewbox-x: 0;
+                    viewbox-y: 0;
+                    viewbox-width: 16;
+                    viewbox-height: 16;
+                    stroke: Theme.accent;
+                    stroke-width: 2px;
+                    stroke-line-cap: round;
+
+                    MoveTo {
+                        x: 8 + 6 * cos(spin-angle);
+                        y: 8 + 6 * sin(spin-angle);
+                    }
+                    ArcTo {
+                        radius-x: 6;
+                        radius-y: 6;
+                        x: 8 + 6 * cos(spin-angle + 100deg);
+                        y: 8 + 6 * sin(spin-angle + 100deg);
+                        large-arc: false;
+                        sweep: true;
+                    }
+                }
+            }
+
+            // Completed: check verde
+            if root.item.status == StepState.completed : Path {
+                width: 16px;
+                height: 16px;
+                x: (parent.width - self.width) / 2;
+                y: (parent.height - self.height) / 2;
+                viewbox-x: 0;
+                viewbox-y: 0;
+                viewbox-width: 24;
+                viewbox-height: 24;
+                stroke: Theme.ok;
+                stroke-width: 2.5px;
+                stroke-line-cap: round;
+                stroke-line-join: round;
+                commands: "M20 6L9 17L4 12";
+            }
+
+            // Warning: triángulo ámbar
+            if root.item.status == StepState.warning : Path {
+                width: 16px;
+                height: 16px;
+                x: (parent.width - self.width) / 2;
+                y: (parent.height - self.height) / 2;
+                viewbox-x: 0;
+                viewbox-y: 0;
+                viewbox-width: 24;
+                viewbox-height: 24;
+                stroke: Theme.warn;
+                stroke-width: 2.3px;
+                stroke-line-cap: round;
+                stroke-line-join: round;
+                commands: "M10.29 3.86L1.82 18a2 2 0 0 0 1.71 3h16.94a2 2 0 0 0 1.71-3L13.71 3.86a2 2 0 0 0-3.42 0zM12 9L12 13M12 17L12.01 17";
+            }
+
+            // Failed: cruz roja
+            if root.item.status == StepState.failed : Path {
+                width: 16px;
+                height: 16px;
+                x: (parent.width - self.width) / 2;
+                y: (parent.height - self.height) / 2;
+                viewbox-x: 0;
+                viewbox-y: 0;
+                viewbox-width: 24;
+                viewbox-height: 24;
+                stroke: Theme.err;
+                stroke-width: 2.5px;
+                stroke-line-cap: round;
+                commands: "M18 6L6 18M6 6L18 18";
+            }
+        }
+
+        // Columna central: título, subtítulo, progreso, banner, detalle técnico
+        VerticalLayout {
+            horizontal-stretch: 1;
+            spacing: 2px;
+
+            Text {
+                text: root.item.title;
+                font-family: Theme.font-ui;
+                font-size: 13px;
+                font-weight: 500;
+                color: root.item.status == StepState.pending ? Theme.text-dim : Theme.text;
+                wrap: word-wrap;
+            }
+
+            if root.item.subtitle != "" : Text {
+                text: root.item.subtitle;
+                font-family: Theme.font-ui;
+                font-size: 11.5px;
+                color: Theme.text-muted;
+                wrap: word-wrap;
+            }
+
+            if root.item.show-progress : VerticalLayout {
+                padding-top: 5px;
+
+                Rectangle {
+                    height: 4px;
+                    background: #1a1a1d;
+                    border-radius: 2px;
+                    clip: true;
+
+                    Rectangle {
+                        x: 0;
+                        y: 0;
+                        height: parent.height;
+                        width: parent.width * clamp(root.item.progress, 0.0, 1.0);
+                        background: Theme.accent;
+                        border-radius: 2px;
+                        animate width { duration: 150ms; }
+                    }
+                }
+            }
+
+            if root.item.show-process-banner : VerticalLayout {
+                padding-top: 6px;
+
+                ProcessBanner {
+                    app-name: root.app-name;
+                    processes: root.processes;
+                    close-and-continue => {
+                        root.close-processes-and-continue();
+                    }
+                    cancel => {
+                        root.cancel-processes-action();
+                    }
+                }
+            }
+
+            if root.item.tech-detail != "" : VerticalLayout {
+                padding-top: 5px;
+                spacing: 6px;
+
+                Rectangle {
+                    height: 20px;
+
+                    HorizontalLayout {
+                        spacing: 5px;
+                        alignment: start;
+
+                        Rectangle {
+                            width: 9px;
+
+                            Path {
+                                y: (parent.height - self.height) / 2;
+                                width: 9px;
+                                height: 9px;
+                                viewbox-x: 0;
+                                viewbox-y: 0;
+                                viewbox-width: 24;
+                                viewbox-height: 24;
+                                stroke: #fca5a5;
+                                stroke-width: 1.5px;
+                                stroke-line-cap: round;
+                                stroke-line-join: round;
+                                commands: root.details-open ? "M4 8L12 16L20 8" : "M8 4L16 12L8 20";
+                            }
+                        }
+
+                        Text {
+                            text: "Show technical details";
+                            font-family: Theme.font-ui;
+                            font-size: 11.5px;
+                            color: #fca5a5;
+                            vertical-alignment: center;
+                        }
+                    }
+
+                    TouchArea {
+                        mouse-cursor: pointer;
+                        clicked => {
+                            root.details-open = !root.details-open;
+                        }
+                    }
+                }
+
+                if root.details-open : Rectangle {
+                    background: #18181b;
+                    border-width: 1px;
+                    border-color: #352828;
+                    border-radius: 5px;
+
+                    VerticalLayout {
+                        padding-top: 8px;
+                        padding-bottom: 8px;
+                        padding-left: 10px;
+                        padding-right: 10px;
+
+                        Text {
+                            text: root.item.tech-detail;
+                            font-family: Theme.font-mono;
+                            font-size: 11px;
+                            color: #d4d4d8;
+                            wrap: word-wrap;
+                        }
+                    }
+                }
+            }
+        }
+
+        // Columna derecha: etiqueta de tiempo o porcentaje
+        if root.item.right-label != "" : VerticalLayout {
+            padding-top: 2px;
+            alignment: start;
+
+            Text {
+                text: root.item.right-label;
+                font-family: Theme.font-mono;
+                font-size: 11px;
+                color: Theme.text-dim;
+                horizontal-alignment: right;
+            }
+        }
+    }
+}
+
+export component StepList inherits VerticalLayout {
+    in property <string> app-name: "";
+    in property <[StepItemData]> steps;
+    in property <[ProcessItemData]> processes;
+    callback close-processes-and-continue();
+    callback cancel-processes-action();
+
+    spacing: 4px;
+    alignment: start;
+
+    for step in root.steps : StepRow {
+        app-name: root.app-name;
+        item: step;
+        processes: root.processes;
+        close-processes-and-continue => {
+            root.close-processes-and-continue();
+        }
+        cancel-processes-action => {
+            root.cancel-processes-action();
+        }
+    }
+}

@@ -1,0 +1,402 @@
+import { ScrollView } from "std-widgets.slint";
+import {
+    Theme,
+    AppTab,
+    AppIndicator,
+    AppStripItem,
+    AppViewMode,
+    LatestVersionTone,
+    PillKind,
+    StepState,
+    StepItemData,
+    ProcessItemData,
+    BackupItemData,
+    ReleaseSummaryData,
+    ButtonVariant,
+    ActionButton,
+} from "theme.slint";
+import { AppStrip } from "components/app_strip.slint";
+import { AppForm, AppFormMode, FormCheckItem, FormBridge } from "components/app_form.slint";
+import { LeftRail } from "components/left_rail.slint";
+import { StatusPill } from "components/status_pill.slint";
+import { UpdateSummary } from "components/update_summary.slint";
+import { StepList } from "components/step_list.slint";
+import { BackupList } from "components/backup_list.slint";
+
+export {
+    AppFormMode,
+    FormCheckItem,
+    FormBridge,
+    AppTab,
+    AppIndicator,
+    AppStripItem,
+    AppViewMode,
+    LatestVersionTone,
+    PillKind,
+    StepState,
+    StepItemData,
+    ProcessItemData,
+    BackupItemData,
+    ReleaseSummaryData,
+}
+
+component TabButton inherits Rectangle {
+    in property <string> label;
+    in property <bool> active: false;
+    in property <bool> show-count: false;
+    in property <int> count: 0;
+    callback clicked();
+
+    property <bool> hovered: touch.has-hover;
+
+    background: root.active ? Theme.tab-active : transparent;
+    border-radius: 5px;
+
+    HorizontalLayout {
+        padding-top: 6px;
+        padding-bottom: 6px;
+        padding-left: 12px;
+        padding-right: 12px;
+        spacing: 7px;
+        alignment: center;
+
+        Text {
+            text: root.label;
+            font-family: Theme.font-ui;
+            font-size: 12.5px;
+            font-weight: 500;
+            color: (root.active || root.hovered) ? Theme.text : Theme.text-muted;
+            vertical-alignment: center;
+        }
+
+        if root.show-count : Rectangle {
+            background: root.active ? #3a3a42 : #1d1d20;
+            border-radius: 99px;
+
+            HorizontalLayout {
+                padding-top: 1px;
+                padding-bottom: 1px;
+                padding-left: 6px;
+                padding-right: 6px;
+
+                Text {
+                    text: root.count;
+                    font-family: Theme.font-ui;
+                    font-size: 11px;
+                    font-weight: 600;
+                    color: root.active ? Theme.text : Theme.text-muted;
+                    vertical-alignment: center;
+                }
+            }
+        }
+    }
+
+    touch := TouchArea {
+        mouse-cursor: pointer;
+        clicked => {
+            root.clicked();
+        }
+    }
+}
+
+export component MainWindow inherits Window {
+    min-width: 836px;
+    max-width: 836px;
+    min-height: 460px;
+    max-height: 460px;
+    title: "Craft Updater";
+    in property <image> window-icon;
+    icon: root.window-icon;
+    background: Theme.win-bg;
+    default-font-family: Theme.font-ui;
+
+    // Tira de apps y vista global
+    in property <[AppStripItem]> app-strip-items;
+    in property <bool> has-apps: true;
+    in-out property <bool> form-open: false;
+
+    // Estado del panel izquierdo
+    in property <string> app-id: "";
+    in property <string> app-name: "";
+    in property <string> protected-text: "Nothing protected";
+    in property <bool> has-preserve: false;
+    in property <image> app-icon;
+    in property <bool> has-app-icon: false;
+    in property <string> app-initials: "";
+    in property <string> installed-version: "—";
+    in property <string> latest-version: "—";
+    in property <LatestVersionTone> latest-version-tone: LatestVersionTone.neutral;
+
+    // Gestión de la app activa (editar, exportar, quitar)
+    in property <bool> app-manageable: false;
+    in property <bool> app-busy: false;
+    in property <string> manage-error: "";
+    in-out property <bool> rail-menu-open: false;
+    in-out property <bool> rail-confirm-remove: false;
+
+    // Navegación y píldora global
+    in-out property <AppTab> active-tab: AppTab.update;
+    in property <AppViewMode> view-mode: AppViewMode.summary;
+    in property <PillKind> pill-kind: PillKind.info;
+    in property <string> pill-text: "Checking…";
+
+    // Contenido pestaña Actualización
+    in property <ReleaseSummaryData> release-summary;
+    in property <[StepItemData]> steps;
+    in property <[ProcessItemData]> processes;
+
+    // Contenido pestaña Backups guardados
+    in property <[BackupItemData]> backups;
+    in property <string> backups-total-size-text: "0 MB";
+    in property <int> backups-max-unpinned: 5;
+    in property <bool> backups-actions-enabled: true;
+
+    // Barra de acciones inferior
+    in property <string> quick-restore-text: "No backups";
+    in property <bool> quick-restore-enabled: false;
+    in property <string> secondary-text: "Force reinstall";
+    in property <bool> secondary-enabled: false;
+    in property <string> primary-text: "Check again";
+    in property <bool> primary-enabled: false;
+
+    // Callbacks hacia el controlador (Fase 4)
+    callback primary-action();
+    callback secondary-action();
+    callback quick-restore-action();
+    callback close-processes-and-continue();
+    callback cancel-processes-action();
+    callback restore-backup(string);
+    callback toggle-pin-backup(string);
+    callback delete-backup(string);
+    callback select-app(string);
+    callback add-app();
+    callback edit-app();
+    callback export-app();
+    callback remove-app();
+
+    changed active-tab => {
+        if (root.active-tab != AppTab.backups) {
+            backup-list.clear-confirmation();
+        }
+    }
+
+    HorizontalLayout {
+        width: 100%;
+        height: 100%;
+
+        AppStrip {
+            items: root.app-strip-items;
+            select-app(id) => {
+                root.select-app(id);
+            }
+            add-app => {
+                root.add-app();
+            }
+        }
+
+        LeftRail {
+            app-id: root.app-id;
+            has-apps: root.has-apps;
+            manageable: root.app-manageable;
+            busy: root.app-busy;
+            menu-locked: root.form-open;
+            manage-error: root.manage-error;
+            menu-open <=> root.rail-menu-open;
+            confirm-remove <=> root.rail-confirm-remove;
+            edit-app => {
+                root.edit-app();
+            }
+            export-app => {
+                root.export-app();
+            }
+            remove-app => {
+                root.remove-app();
+            }
+            app-name: root.app-name;
+            protected-text: root.protected-text;
+            has-preserve: root.has-preserve;
+            app-icon: root.app-icon;
+            has-app-icon: root.has-app-icon;
+            app-initials: root.app-initials;
+            installed-version: root.installed-version;
+            latest-version: root.latest-version;
+            latest-tone: root.latest-version-tone;
+        }
+
+        // Panel derecho (precedencia: formulario > estado vacío > app activa)
+        Rectangle {
+            horizontal-stretch: 1;
+
+            if root.form-open : AppForm {
+                width: 100%;
+                height: 100%;
+            }
+
+            VerticalLayout {
+                width: 100%;
+                height: 100%;
+                visible: !root.form-open;
+                padding-top: 16px;
+                padding-left: 20px;
+                padding-right: 20px;
+                padding-bottom: 18px;
+                spacing: 14px;
+
+            // Fila superior: 2 pestañas + píldora de estado
+            if root.has-apps : HorizontalLayout {
+                alignment: space-between;
+
+                Rectangle {
+                    background: Theme.tab-track;
+                    border-width: 1px;
+                    border-color: Theme.border-subtle;
+                    border-radius: 7px;
+
+                    HorizontalLayout {
+                        padding: 3px;
+                        spacing: 3px;
+
+                        TabButton {
+                            label: "Update";
+                            active: root.active-tab == AppTab.update;
+                            clicked => {
+                                root.active-tab = AppTab.update;
+                                backup-list.clear-confirmation();
+                            }
+                        }
+
+                        TabButton {
+                            label: "Saved backups";
+                            active: root.active-tab == AppTab.backups;
+                            show-count: true;
+                            count: root.backups.length;
+                            clicked => {
+                                root.active-tab = AppTab.backups;
+                            }
+                        }
+                    }
+                }
+
+                StatusPill {
+                    kind: root.pill-kind;
+                    text: root.pill-text;
+                }
+            }
+
+            // Contenedor central único
+            Rectangle {
+                vertical-stretch: 1;
+                background: Theme.card-bg;
+                border-width: 1px;
+                border-color: Theme.border;
+                border-radius: Theme.radius-card;
+                clip: true;
+
+                if !root.has-apps : VerticalLayout {
+                    width: parent.width;
+                    height: parent.height;
+                    alignment: center;
+
+                    Text {
+                        text: "Add your first app with +";
+                        font-family: Theme.font-ui;
+                        font-size: 13.5px;
+                        color: Theme.text-muted;
+                        horizontal-alignment: center;
+                    }
+                }
+
+                if root.has-apps && root.active-tab == AppTab.update : ScrollView {
+                    x: 0;
+                    y: 0;
+                    width: parent.width;
+                    height: parent.height;
+
+                    VerticalLayout {
+                        padding-top: 14px;
+                        padding-bottom: 14px;
+                        padding-left: 16px;
+                        padding-right: 16px;
+                        alignment: start;
+
+                        if root.view-mode == AppViewMode.summary : UpdateSummary {
+                            summary: root.release-summary;
+                        }
+
+                        if root.view-mode == AppViewMode.steps : StepList {
+                            app-name: root.app-name;
+                            steps: root.steps;
+                            processes: root.processes;
+                            close-processes-and-continue => {
+                                root.close-processes-and-continue();
+                            }
+                            cancel-processes-action => {
+                                root.cancel-processes-action();
+                            }
+                        }
+                    }
+                }
+
+                backup-list := BackupList {
+                    x: 0;
+                    y: 0;
+                    width: parent.width;
+                    height: parent.height;
+                    visible: root.has-apps && root.active-tab == AppTab.backups;
+                    backups: root.backups;
+                    total-size-text: root.backups-total-size-text;
+                    max-unpinned: root.backups-max-unpinned;
+                    actions-enabled: root.backups-actions-enabled;
+                    restore-backup(id) => {
+                        root.restore-backup(id);
+                    }
+                    toggle-pin-backup(id) => {
+                        root.toggle-pin-backup(id);
+                    }
+                    delete-backup(id) => {
+                        root.delete-backup(id);
+                    }
+                }
+            }
+
+            // Barra de acciones inferior anclada
+            HorizontalLayout {
+                alignment: space-between;
+
+                ActionButton {
+                    text: root.quick-restore-text;
+                    icon-commands: "M9 14L4 9L9 4M4 9H14A6 6 0 0 1 14 21H11";
+                    variant: ButtonVariant.normal;
+                    enabled: root.has-apps && root.quick-restore-enabled;
+                    clicked => {
+                        root.quick-restore-action();
+                    }
+                }
+
+                HorizontalLayout {
+                    spacing: 8px;
+
+                    ActionButton {
+                        text: root.secondary-text;
+                        variant: ButtonVariant.ghost;
+                        enabled: root.has-apps && root.secondary-enabled;
+                        clicked => {
+                            root.secondary-action();
+                        }
+                    }
+
+                    ActionButton {
+                        text: root.primary-text;
+                        variant: ButtonVariant.primary;
+                        min-width: 146px;
+                        enabled: root.has-apps && root.primary-enabled;
+                        clicked => {
+                            root.primary-action();
+                        }
+                    }
+                }
+            }
+            }
+        }
+    }
+}

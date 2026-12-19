@@ -1,0 +1,19 @@
+{
+  "schema": 1,
+  "id": "vectorcraft",
+  "name": "VectorCraft",
+  "source": {
+    "repo": "storytold/vectorcraft",
+    "asset": "vectorcraft-{version}-windows-x64-portable.zip",
+    "tag_prefix": "v",
+    "prerelease": false
+  },
+  "install": {
+    "preserve": ["VectorCraftData"],
+    "exclude_from_package": ["VectorCraftData"],
+    "verify_unchanged": ["VectorCraftData/ui.json"]
+  },
+  "version": { "source": "exe", "exe": "vectorcraft.exe" },
+  "processes": ["vectorcraft.exe", "vectorcraft-cli.exe"],
+  "backups": { "keep": 5 }
+}

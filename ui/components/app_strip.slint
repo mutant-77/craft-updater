@@ -1,0 +1,135 @@
+import { ScrollView } from "std-widgets.slint";
+import { Theme, AppIndicator, AppStripItem } from "../theme.slint";
+
+component AppStripButton inherits Rectangle {
+    in property <AppStripItem> item;
+    callback clicked();
+
+    width: 36px;
+    height: 36px;
+    border-radius: 9px;
+    border-width: root.item.active ? 1.5px : 1px;
+    border-color: root.item.active ? Theme.accent : (touch.has-hover ? #46464f : Theme.border);
+    background: root.item.active ? #2a2426 : (touch.has-hover ? Theme.card-hover : Theme.card-bg);
+
+    animate background { duration: 120ms; }
+    animate border-color { duration: 120ms; }
+
+    if root.item.has-icon : Image {
+        width: 22px;
+        height: 22px;
+        x: (parent.width - self.width) / 2;
+        y: (parent.height - self.height) / 2;
+        source: root.item.icon;
+        image-fit: contain;
+    }
+
+    if !root.item.has-icon : Text {
+        text: root.item.initials;
+        font-family: Theme.font-ui;
+        font-size: 13px;
+        font-weight: 700;
+        color: Theme.text;
+        horizontal-alignment: center;
+        vertical-alignment: center;
+        width: 100%;
+        height: 100%;
+    }
+
+    if root.item.indicator != AppIndicator.none : Rectangle {
+        x: parent.width - 6px;
+        y: -2px;
+        width: 9px;
+        height: 9px;
+        border-radius: 4.5px;
+        border-width: 1.5px;
+        border-color: Theme.tab-track;
+        background: root.item.indicator == AppIndicator.error ? Theme.err : Theme.accent;
+    }
+
+    touch := TouchArea {
+        mouse-cursor: pointer;
+        clicked => {
+            root.clicked();
+        }
+    }
+}
+
+export component AppStrip inherits Rectangle {
+    in property <[AppStripItem]> items;
+    callback select-app(string);
+    callback add-app();
+
+    width: 56px;
+    background: Theme.tab-track;
+
+    // Borde derecho de 1px
+    Rectangle {
+        x: parent.width - 1px;
+        y: 0;
+        width: 1px;
+        height: parent.height;
+        background: Theme.border-subtle;
+    }
+
+    VerticalLayout {
+        padding-top: 12px;
+        padding-bottom: 12px;
+        spacing: 8px;
+
+        ScrollView {
+            vertical-stretch: 1;
+
+            VerticalLayout {
+                padding-top: 2px;
+                padding-bottom: 2px;
+                padding-left: 10px;
+                padding-right: 10px;
+                spacing: 8px;
+                alignment: start;
+
+                for item in root.items : AppStripButton {
+                    item: item;
+                    clicked => {
+                        root.select-app(item.id);
+                    }
+                }
+            }
+        }
+
+        HorizontalLayout {
+            alignment: center;
+
+            Rectangle {
+                width: 36px;
+                height: 36px;
+                border-radius: 9px;
+                border-width: 1px;
+                border-color: add-touch.has-hover ? #46464f : Theme.border;
+                background: add-touch.pressed ? #26262b : (add-touch.has-hover ? Theme.btn-hover : Theme.btn-bg);
+
+                animate background { duration: 120ms; }
+                animate border-color { duration: 120ms; }
+
+                Text {
+                    text: "+";
+                    font-family: Theme.font-ui;
+                    font-size: 18px;
+                    font-weight: 500;
+                    color: add-touch.has-hover ? Theme.text : Theme.text-muted;
+                    horizontal-alignment: center;
+                    vertical-alignment: center;
+                    width: 100%;
+                    height: 100%;
+                }
+
+                add-touch := TouchArea {
+                    mouse-cursor: pointer;
+                    clicked => {
+                        root.add-app();
+                    }
+                }
+            }
+        }
+    }
+}

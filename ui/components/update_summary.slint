@@ -1,0 +1,122 @@
+import { Theme, ReleaseSummaryData } from "../theme.slint";
+
+component MiniFact inherits Rectangle {
+    in property <string> label;
+    in property <string> value;
+
+    horizontal-stretch: 1;
+    background: Theme.card-inner;
+    border-width: 1px;
+    border-color: Theme.border-subtle;
+    border-radius: 6px;
+
+    VerticalLayout {
+        padding-top: 9px;
+        padding-bottom: 9px;
+        padding-left: 11px;
+        padding-right: 11px;
+        spacing: 2px;
+
+        Text {
+            text: root.label;
+            font-family: Theme.font-ui;
+            font-size: 11px;
+            color: Theme.text-dim;
+            overflow: elide;
+        }
+
+        Text {
+            text: root.value;
+            font-family: Theme.font-ui;
+            font-size: 12.5px;
+            font-weight: 600;
+            color: Theme.text;
+            overflow: elide;
+        }
+    }
+}
+
+export component UpdateSummary inherits VerticalLayout {
+    in property <ReleaseSummaryData> summary;
+
+    padding-top: 6px;
+    padding-bottom: 6px;
+    padding-left: 4px;
+    padding-right: 4px;
+    spacing: 10px;
+    alignment: start;
+
+    // Cabecera con icono circular de descarga + título
+    HorizontalLayout {
+        spacing: 10px;
+        alignment: start;
+
+        Path {
+            width: 20px;
+            height: 20px;
+            viewbox-x: 0;
+            viewbox-y: 0;
+            viewbox-width: 24;
+            viewbox-height: 24;
+            stroke: Theme.accent;
+            stroke-width: 2.2px;
+            stroke-line-cap: round;
+            stroke-line-join: round;
+            commands: "M12 2A10 10 0 1 0 12 22A10 10 0 1 0 12 2ZM12 8L12 16M8 12L12 16L16 12";
+        }
+
+        Text {
+            text: root.summary.title;
+            font-family: Theme.font-ui;
+            font-size: 14.5px;
+            font-weight: 600;
+            color: Theme.text;
+            vertical-alignment: center;
+            wrap: word-wrap;
+            horizontal-stretch: 1;
+        }
+    }
+
+    // Párrafo descriptivo
+    Text {
+        text: root.summary.description;
+        font-family: Theme.font-ui;
+        font-size: 12.5px;
+        color: Theme.text-muted;
+        wrap: word-wrap;
+    }
+
+    // Rejilla 2x2 de datos clave
+    VerticalLayout {
+        padding-top: 4px;
+        spacing: 8px;
+
+        HorizontalLayout {
+            spacing: 8px;
+
+            MiniFact {
+                label: "Official package";
+                value: root.summary.package-value;
+            }
+
+            MiniFact {
+                label: "Verification";
+                value: root.summary.verification-value;
+            }
+        }
+
+        HorizontalLayout {
+            spacing: 8px;
+
+            MiniFact {
+                label: "Prior backup";
+                value: root.summary.backup-value;
+            }
+
+            MiniFact {
+                label: "Source";
+                value: root.summary.source-value;
+            }
+        }
+    }
+}
