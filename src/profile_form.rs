@@ -1,6 +1,8 @@
 use crate::core::events::CoreError;
 use crate::core::version::Version;
-use crate::profile::AppProfile;
+use crate::profile::{
+    AppProfile, DEFAULT_INSTALLER_TIMEOUT_SECS, InstallMethod, InstallerMode,
+};
 use serde_json::{Map, Value, json};
 use std::fs;
 use std::path::Path;
@@ -14,6 +16,9 @@ pub struct FormFields {
     pub version_exe: Option<String>,
     pub version_source_exe: bool,
     pub preserve: Vec<String>,
+    pub install_method: InstallMethod,
+    pub installer_mode: InstallerMode,
+    pub installer_args: String,
 }
 
 pub fn asset_pattern(asset: &str, tag: &str) -> Option<(String, String)> {
@@ -157,6 +162,36 @@ pub fn build_profile_json(
         "preserve".to_string(),
         Value::Array(f.preserve.iter().cloned().map(Value::String).collect()),
     );
+    match f.install_method {
+        InstallMethod::Portable => {
+            install.insert("method".to_string(), Value::String("portable".to_string()));
+            install.remove("installer");
+        }
+        InstallMethod::Installer => {
+            install.insert("method".to_string(), Value::String("installer".to_string()));
+            let installer = ensure_object(install, "installer");
+            installer.insert(
+                "mode".to_string(),
+                Value::String(
+                    match f.installer_mode {
+                        InstallerMode::Interactive => "interactive",
+                        InstallerMode::Silent => "silent",
+                    }
+                    .to_string(),
+                ),
+            );
+            installer.insert(
+                "args".to_string(),
+                Value::String(f.installer_args.trim().to_string()),
+            );
+            if !installer.contains_key("timeout_secs") {
+                installer.insert(
+                    "timeout_secs".to_string(),
+                    Value::from(DEFAULT_INSTALLER_TIMEOUT_SECS),
+                );
+            }
+        }
+    }
 
     let version = ensure_object(root_obj, "version");
     version.insert(
@@ -301,6 +336,9 @@ mod tests {
             version_exe: Some("demo.exe".to_string()),
             version_source_exe: true,
             preserve: vec!["data".to_string()],
+            install_method: InstallMethod::Portable,
+            installer_mode: InstallerMode::Interactive,
+            installer_args: String::new(),
         };
         let json_fresh = build_profile_json(None, "demo", &fresh).unwrap();
         let parsed = AppProfile::from_json(&json_fresh).unwrap();
@@ -342,6 +380,9 @@ mod tests {
             version_exe: None,
             version_source_exe: false,
             preserve: vec!["data".to_string(), "mods".to_string()],
+            install_method: InstallMethod::Portable,
+            installer_mode: InstallerMode::Interactive,
+            installer_args: String::new(),
         };
         let json_edited = build_profile_json(Some(base), "demo", &edited).unwrap();
         let parsed_edited = AppProfile::from_json(&json_edited).unwrap();
@@ -352,5 +393,41 @@ mod tests {
         assert_eq!(parsed_edited.version.source, VersionSource::Tag);
         assert_eq!(parsed_edited.version.exe, None);
         assert_eq!(parsed_edited.install.preserve, vec!["data", "mods"]);
+        assert_eq!(parsed_edited.install.method, InstallMethod::Portable);
+    }
+
+    #[test]
+    fn build_profile_json_writes_installer_settings_and_removes_them_for_portable() {
+        let installer = FormFields {
+            repo: "owner/demo".to_string(),
+            name: "Demo".to_string(),
+            asset_pattern: "demo-{version}-setup.exe".to_string(),
+            tag_prefix: "v".to_string(),
+            version_exe: Some("demo.exe".to_string()),
+            version_source_exe: true,
+            preserve: vec!["data".to_string()],
+            install_method: InstallMethod::Installer,
+            installer_mode: InstallerMode::Silent,
+            installer_args: "  /S /DIR=\"{folder}\"  ".to_string(),
+        };
+        let json = build_profile_json(None, "demo", &installer).unwrap();
+        let parsed = AppProfile::from_json(&json).unwrap();
+        assert_eq!(parsed.install.method, InstallMethod::Installer);
+        assert_eq!(parsed.install.installer.mode, InstallerMode::Silent);
+        assert_eq!(parsed.install.installer.args, "/S /DIR=\"{folder}\"");
+        assert_eq!(
+            parsed.install.installer.timeout_secs,
+            DEFAULT_INSTALLER_TIMEOUT_SECS
+        );
+
+        let portable = FormFields {
+            install_method: InstallMethod::Portable,
+            ..installer
+        };
+        let switched = build_profile_json(Some(&json), "demo", &portable).unwrap();
+        let reparsed = AppProfile::from_json(&switched).unwrap();
+        assert_eq!(reparsed.install.method, InstallMethod::Portable);
+        let value: Value = serde_json::from_str(&switched).unwrap();
+        assert!(value["install"].get("installer").is_none());
     }
 }

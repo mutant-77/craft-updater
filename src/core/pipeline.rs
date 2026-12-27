@@ -6,9 +6,10 @@ use crate::core::events::{
     UiEvent,
 };
 use crate::core::github::{ReleaseSource, strip_tag_prefix};
+use crate::core::installer::{self, InstallerExit, InstallerOutcome};
 use crate::core::store::BackupStore;
 use crate::core::version::Version;
-use crate::profile::VersionSource;
+use crate::profile::{InstallMethod, InstallerMode, VersionSource};
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
@@ -26,6 +27,20 @@ pub trait PlatformOps {
         names: &[String],
     ) -> Result<Vec<ProcessInfo>, CoreError>;
     fn stop_processes(&self, pids: &[u32], timeout: Duration) -> Result<(), CoreError>;
+
+    fn run_installer(
+        &self,
+        setup_path: &Path,
+        args: &str,
+        timeout: Option<Duration>,
+        on_wait: &mut dyn FnMut(),
+    ) -> Result<InstallerOutcome, CoreError> {
+        let _ = (setup_path, args, timeout, on_wait);
+        Err(CoreError::new(
+            "Running installers is not supported on this platform.",
+            "PlatformOps::run_installer is not implemented",
+        ))
+    }
 }
 
 pub struct TempGuard {
@@ -188,6 +203,7 @@ pub fn run_update(
     } else {
         OperationKind::Update
     };
+    let is_installer = config.profile.install.method == InstallMethod::Installer;
     let op_start = Instant::now();
     let mut app_state = AppState::load(&config.app_dir)?;
     let installed = installed_version(config, platform);
@@ -275,10 +291,14 @@ pub fn run_update(
         elapsed_ms: t_dl.elapsed().as_millis() as u64,
     });
 
-    // Paso 3: VerifyAndExtract
+    // Paso 3: VerifyAndExtract (en modo instalador solo se verifica)
     on_event(UiEvent::StepStarted {
         step: StepId::VerifyAndExtract,
-        label: "Verifying integrity and extracting".to_string(),
+        label: if is_installer {
+            "Verifying integrity".to_string()
+        } else {
+            "Verifying integrity and extracting".to_string()
+        },
     });
     let t_ext = Instant::now();
     match &release.sha256_digest {
@@ -306,43 +326,66 @@ pub fn run_update(
         }
     }
 
-    let content_root = match if release.asset_name.to_ascii_lowercase().ends_with(".exe") {
-        stage_single_exe(
+    let mut setup_path: Option<PathBuf> = None;
+    let content_root = if is_installer {
+        match stage_setup_exe(
+            &temp.dir().join("setup"),
             &temp.download_file(),
-            &temp.staging_dir(),
-            config.profile.version.exe.as_deref(),
-        )
+            &release.asset_name,
+        ) {
+            Ok(path) => {
+                setup_path = Some(path);
+                None
+            }
+            Err(err) => {
+                return handle_pre_critical_error(&op, StepId::VerifyAndExtract, err, t_ext, on_event);
+            }
+        }
     } else {
-        extract_zip_to_staging(
-            &temp.download_file(),
-            &temp.staging_dir(),
-            cancel_flag,
-            &mut |cur, tot| {
-                on_event(UiEvent::StepProgress {
-                    step: StepId::VerifyAndExtract,
-                    current_bytes: cur,
-                    total_bytes: tot,
-                    speed_bps: None,
-                    detail: "Extracting files".to_string(),
-                });
-            },
-        )
-    } {
-        Ok(path) => path,
-        Err(err) => {
+        let root = match if release.asset_name.to_ascii_lowercase().ends_with(".exe") {
+            stage_single_exe(
+                &temp.download_file(),
+                &temp.staging_dir(),
+                config.profile.version.exe.as_deref(),
+            )
+        } else {
+            extract_zip_to_staging(
+                &temp.download_file(),
+                &temp.staging_dir(),
+                cancel_flag,
+                &mut |cur, tot| {
+                    on_event(UiEvent::StepProgress {
+                        step: StepId::VerifyAndExtract,
+                        current_bytes: cur,
+                        total_bytes: tot,
+                        speed_bps: None,
+                        detail: "Extracting files".to_string(),
+                    });
+                },
+            )
+        } {
+            Ok(path) => path,
+            Err(err) => {
+                return handle_pre_critical_error(&op, StepId::VerifyAndExtract, err, t_ext, on_event);
+            }
+        };
+
+        if let Err(err) =
+            exclude_from_staging(&root, &config.profile.install.exclude_from_package)
+        {
             return handle_pre_critical_error(&op, StepId::VerifyAndExtract, err, t_ext, on_event);
         }
+        Some(root)
     };
-
-    if let Err(err) =
-        exclude_from_staging(&content_root, &config.profile.install.exclude_from_package)
-    {
-        return handle_pre_critical_error(&op, StepId::VerifyAndExtract, err, t_ext, on_event);
-    }
 
     on_event(UiEvent::StepCompleted {
         step: StepId::VerifyAndExtract,
-        detail: "Package verified and extracted".to_string(),
+        detail: if is_installer {
+            "Package verified"
+        } else {
+            "Package verified and extracted"
+        }
+        .to_string(),
         elapsed_ms: t_ext.elapsed().as_millis() as u64,
     });
 
@@ -391,53 +434,111 @@ pub fn run_update(
             detail: format!("Backup {} created", snap.id),
             elapsed_ms: t_bak.elapsed().as_millis() as u64,
         });
+        if is_installer {
+            on_event(UiEvent::BackupsUpdated {
+                backups: store.to_state(),
+            });
+        }
     }
 
-    // Paso 5: InstallAndVerify (Fase Crítica)
-    on_event(UiEvent::StepStarted {
-        step: StepId::InstallAndVerify,
-        label: "Installing update".to_string(),
-    });
-    let t_inst = Instant::now();
-    on_event(UiEvent::CriticalPhaseEntered);
-
-    let verified = backup_verified_files(
-        &config.root,
-        &config.profile.install.verify_unchanged,
-        &temp.verify_dir(),
-    )?;
-    let install_res = (|| -> Result<(), CoreError> {
-        clean_root_for_install(&config.root, &preserve).map_err(|e| e.with_root_modified(true))?;
-        copy_dir_contents(&content_root, &config.root, &preserve, true)
-            .map_err(|e| e.with_root_modified(true))?;
-        verify_or_restore_files(&config.root, &verified)
-            .map_err(|e| e.with_root_modified(true))?;
-        store
-            .enforce_retention()
-            .map_err(|e| e.with_root_modified(true))?;
-        save_installed_tag(&mut app_state, &config.app_dir, release.tag_name.clone())?;
-        Ok(())
-    })();
-
-    if let Err(err) = install_res {
+    if is_installer {
+        let setup = setup_path.as_deref().ok_or_else(|| {
+            CoreError::new(
+                "The installer package was not prepared.",
+                "installer mode without a staged setup file",
+            )
+        })?;
+        on_event(UiEvent::StepStarted {
+            step: StepId::RunInstaller,
+            label: "Running the installer".to_string(),
+        });
+        let t_inst = Instant::now();
+        on_event(UiEvent::CriticalPhaseEntered);
+        let result = execute_installer_update(
+            config,
+            platform,
+            &mut store,
+            &mut app_state,
+            &release,
+            setup,
+            on_event,
+        );
         on_event(UiEvent::CriticalPhaseExited);
-        on_event(UiEvent::StepFailed {
+        match result {
+            Ok(detail) => {
+                on_event(UiEvent::BackupsUpdated {
+                    backups: store.to_state(),
+                });
+                on_event(UiEvent::StepCompleted {
+                    step: StepId::RunInstaller,
+                    detail,
+                    elapsed_ms: t_inst.elapsed().as_millis() as u64,
+                });
+            }
+            Err(err) => {
+                on_event(UiEvent::StepFailed {
+                    step: StepId::RunInstaller,
+                    error: err.clone(),
+                    elapsed_ms: t_inst.elapsed().as_millis() as u64,
+                });
+                return Err(err);
+            }
+        }
+    } else {
+        let content_root = content_root.as_deref().ok_or_else(|| {
+            CoreError::new(
+                "The package was not prepared for installation.",
+                "portable mode without staged content",
+            )
+        })?;
+
+        // Paso 5: InstallAndVerify (Fase Crítica)
+        on_event(UiEvent::StepStarted {
             step: StepId::InstallAndVerify,
-            error: err.clone(),
+            label: "Installing update".to_string(),
+        });
+        let t_inst = Instant::now();
+        on_event(UiEvent::CriticalPhaseEntered);
+
+        let verified = backup_verified_files(
+            &config.root,
+            &config.profile.install.verify_unchanged,
+            &temp.verify_dir(),
+        )?;
+        let install_res = (|| -> Result<(), CoreError> {
+            clean_root_for_install(&config.root, &preserve)
+                .map_err(|e| e.with_root_modified(true))?;
+            copy_dir_contents(content_root, &config.root, &preserve, true)
+                .map_err(|e| e.with_root_modified(true))?;
+            verify_or_restore_files(&config.root, &verified)
+                .map_err(|e| e.with_root_modified(true))?;
+            store
+                .enforce_retention()
+                .map_err(|e| e.with_root_modified(true))?;
+            save_installed_tag(&mut app_state, &config.app_dir, release.tag_name.clone())?;
+            Ok(())
+        })();
+
+        if let Err(err) = install_res {
+            on_event(UiEvent::CriticalPhaseExited);
+            on_event(UiEvent::StepFailed {
+                step: StepId::InstallAndVerify,
+                error: err.clone(),
+                elapsed_ms: t_inst.elapsed().as_millis() as u64,
+            });
+            return Err(err);
+        }
+
+        on_event(UiEvent::BackupsUpdated {
+            backups: store.to_state(),
+        });
+        on_event(UiEvent::CriticalPhaseExited);
+        on_event(UiEvent::StepCompleted {
+            step: StepId::InstallAndVerify,
+            detail: "Installation completed and verified".to_string(),
             elapsed_ms: t_inst.elapsed().as_millis() as u64,
         });
-        return Err(err);
     }
-
-    on_event(UiEvent::BackupsUpdated {
-        backups: store.to_state(),
-    });
-    on_event(UiEvent::CriticalPhaseExited);
-    on_event(UiEvent::StepCompleted {
-        step: StepId::InstallAndVerify,
-        detail: "Installation completed and verified".to_string(),
-        elapsed_ms: t_inst.elapsed().as_millis() as u64,
-    });
 
     let new_installed = installed_version(config, platform);
     let final_version = if new_installed.is_zero() {
@@ -745,6 +846,139 @@ fn handle_blocking_processes(
     }
 }
 
+fn stage_setup_exe(
+    setup_dir: &Path,
+    download_path: &Path,
+    asset_name: &str,
+) -> Result<PathBuf, CoreError> {
+    fs::create_dir_all(setup_dir).map_err(|e| {
+        CoreError::new(
+            "Could not prepare the temporary folder for the installer.",
+            format!("create_dir_all {}: {e}", setup_dir.display()),
+        )
+    })?;
+    let file_name = Path::new(asset_name)
+        .file_name()
+        .and_then(|name| name.to_str())
+        .filter(|name| !name.trim().is_empty())
+        .unwrap_or("setup.exe");
+    let dest = setup_dir.join(file_name);
+    fs::copy(download_path, &dest).map_err(|e| {
+        CoreError::new(
+            "Could not prepare the downloaded installer.",
+            format!("copy {} -> {}: {e}", download_path.display(), dest.display()),
+        )
+    })?;
+    Ok(dest)
+}
+
+fn execute_installer_update(
+    config: &AppConfig,
+    platform: &dyn PlatformOps,
+    store: &mut BackupStore,
+    app_state: &mut AppState,
+    release: &ReleaseInfo,
+    setup_path: &Path,
+    on_event: &mut dyn FnMut(UiEvent),
+) -> Result<String, CoreError> {
+    let mode = config.profile.install.installer.mode;
+    let args = match mode {
+        InstallerMode::Silent => {
+            installer::substitute_folder(&config.profile.install.installer.args, &config.root)
+        }
+        InstallerMode::Interactive => String::new(),
+    };
+    let timeout = (mode == InstallerMode::Silent).then(|| {
+        Duration::from_secs(config.profile.install.installer.timeout_secs)
+    });
+
+    let mut on_wait = || {
+        on_event(UiEvent::StepProgress {
+            step: StepId::RunInstaller,
+            current_bytes: 0,
+            total_bytes: None,
+            speed_bps: None,
+            detail: match mode {
+                InstallerMode::Silent => "Running the installer silently".to_string(),
+                InstallerMode::Interactive => {
+                    "Complete the installer window; waiting for it to close".to_string()
+                }
+            },
+        });
+    };
+    let outcome = platform.run_installer(setup_path, &args, timeout, &mut on_wait)?;
+
+    if outcome.timed_out {
+        let secs = config.profile.install.installer.timeout_secs;
+        return Err(CoreError::new(
+            format!("The installer did not finish within {secs} seconds."),
+            format!(
+                "installer timed out after {secs}s: {}",
+                setup_path.display()
+            ),
+        ));
+    }
+    let code = outcome.exit_code.ok_or_else(|| {
+        CoreError::new(
+            "The installer finished without reporting an exit code.",
+            format!("missing exit code for {}", setup_path.display()),
+        )
+    })?;
+    let restart = match installer::classify_exit_code(code) {
+        InstallerExit::Success => false,
+        InstallerExit::SuccessRestartRequired => true,
+        InstallerExit::Failure => {
+            return Err(CoreError::new(
+                format!("The installer failed with exit code {code}."),
+                format!("installer exit code {code}: {}", setup_path.display()),
+            ));
+        }
+    };
+
+    verify_installed_version(config, platform, &release.version)?;
+    store
+        .enforce_retention()
+        .map_err(|e| e.with_root_modified(true))?;
+    save_installed_tag(app_state, &config.app_dir, release.tag_name.clone())?;
+
+    Ok(if restart {
+        "Installer completed; restart the computer to finish the update".to_string()
+    } else {
+        "Installer completed and installed version verified".to_string()
+    })
+}
+
+fn verify_installed_version(
+    config: &AppConfig,
+    platform: &dyn PlatformOps,
+    target: &str,
+) -> Result<(), CoreError> {
+    let Some(exe) = &config.profile.version.exe else {
+        return Ok(());
+    };
+    let path = config.root.join(exe);
+    if !path.exists() {
+        return Err(CoreError::new(
+            format!("Installation could not be verified: {exe} was not found in the app folder."),
+            format!("missing {} after the installer finished", path.display()),
+        ));
+    }
+    let installed = platform.read_exe_version(&path);
+    let target_version = Version::parse_or_zero(target);
+    if !installed.is_zero() && target_version > installed {
+        return Err(CoreError::new(
+            format!(
+                "Installation could not be verified: the installed version is still v{installed}, expected v{target}."
+            ),
+            format!(
+                "post-install version mismatch for {}: expected {target}, got {installed}",
+                path.display()
+            ),
+        ));
+    }
+    Ok(())
+}
+
 fn stage_single_exe(
     download_path: &Path,
     staging_dir: &Path,
@@ -984,12 +1218,13 @@ mod tests {
     };
     use crate::apps::AppState;
     use crate::config::AppConfig;
-    use crate::profile::{VersionSource, test_profile};
+    use crate::profile::{InstallMethod, InstallerMode, VersionSource, test_profile};
     use crate::core::archive::sha256_file;
     use crate::core::events::{
         CoreError, ProcessDecision, ProcessInfo, ReleaseInfo, StepId, UiEvent,
     };
     use crate::core::github::{DownloadProgress, DownloadResult, ReleaseSource};
+    use crate::core::installer::InstallerOutcome;
     use crate::core::store::BackupStore;
     use crate::core::version::Version;
     use std::cell::{Cell, RefCell};
@@ -1042,9 +1277,25 @@ mod tests {
         }
     }
 
+    struct FakeInstallerCall {
+        setup_name: String,
+        setup_bytes: Vec<u8>,
+        args: String,
+        timeout: Option<Duration>,
+    }
+
+    struct FakeInstallerScript {
+        exit_code: u32,
+        timed_out: bool,
+        new_version: Option<String>,
+    }
+
     struct FakePlatform {
         processes: RefCell<Vec<ProcessInfo>>,
         stopped_pids: RefCell<Vec<u32>>,
+        installer_root: RefCell<Option<PathBuf>>,
+        installer_script: RefCell<Option<FakeInstallerScript>>,
+        installer_calls: RefCell<Vec<FakeInstallerCall>>,
     }
 
     impl FakePlatform {
@@ -1052,7 +1303,26 @@ mod tests {
             Self {
                 processes: RefCell::new(processes),
                 stopped_pids: RefCell::new(Vec::new()),
+                installer_root: RefCell::new(None),
+                installer_script: RefCell::new(None),
+                installer_calls: RefCell::new(Vec::new()),
             }
+        }
+
+        fn with_installer(
+            self,
+            root: &Path,
+            exit_code: u32,
+            timed_out: bool,
+            new_version: Option<&str>,
+        ) -> Self {
+            *self.installer_root.borrow_mut() = Some(root.to_path_buf());
+            *self.installer_script.borrow_mut() = Some(FakeInstallerScript {
+                exit_code,
+                timed_out,
+                new_version: new_version.map(str::to_string),
+            });
+            self
         }
     }
 
@@ -1078,6 +1348,45 @@ mod tests {
             self.stopped_pids.borrow_mut().extend_from_slice(pids);
             self.processes.borrow_mut().clear();
             Ok(())
+        }
+
+        fn run_installer(
+            &self,
+            setup_path: &Path,
+            args: &str,
+            timeout: Option<Duration>,
+            on_wait: &mut dyn FnMut(),
+        ) -> Result<InstallerOutcome, CoreError> {
+            let script = self.installer_script.borrow_mut().take().ok_or_else(|| {
+                CoreError::new("No fake installer script configured.", "FakePlatform")
+            })?;
+            self.installer_calls.borrow_mut().push(FakeInstallerCall {
+                setup_name: setup_path
+                    .file_name()
+                    .and_then(|n| n.to_str())
+                    .unwrap_or_default()
+                    .to_string(),
+                setup_bytes: fs::read(setup_path).unwrap_or_default(),
+                args: args.to_string(),
+                timeout,
+            });
+            on_wait();
+            if script.timed_out {
+                return Ok(InstallerOutcome {
+                    exit_code: None,
+                    timed_out: true,
+                });
+            }
+            if matches!(script.exit_code, 0 | 3010 | 1641)
+                && let Some(version) = script.new_version
+                && let Some(root) = self.installer_root.borrow().as_ref()
+            {
+                fs::write(root.join("VERSION.txt"), version).unwrap();
+            }
+            Ok(InstallerOutcome {
+                exit_code: Some(script.exit_code),
+                timed_out: false,
+            })
         }
     }
 
@@ -1575,6 +1884,7 @@ mod tests {
                 preserve: vec!["profiles".to_string()],
                 exclude_from_package: vec!["profiles".to_string(), "bundled-extra".to_string()],
                 verify_unchanged: vec!["settings.ini".to_string()],
+                ..Default::default()
             },
             version: VersionSpec {
                 source: VersionSource::Exe,
@@ -1843,6 +2153,7 @@ mod tests {
                 preserve: vec!["Data".to_string()],
                 exclude_from_package: vec![],
                 verify_unchanged: vec![],
+                ..Default::default()
             },
             version: VersionSpec {
                 source: VersionSource::Tag,
@@ -2390,5 +2701,304 @@ mod tests {
             &zip_state_before,
             &zip_backups_before,
         );
+    }
+
+    fn make_installer_config(
+        root: &Path,
+        app_dir: &Path,
+        mode: InstallerMode,
+        args: &str,
+    ) -> AppConfig {
+        let mut config = make_config(root, app_dir);
+        config.profile.source.asset = "vectorcraft-{version}-setup.exe".to_string();
+        config.profile.version.source = VersionSource::Exe;
+        config.profile.version.exe = Some("VectorCraft.exe".to_string());
+        config.profile.install.method = InstallMethod::Installer;
+        config.profile.install.installer.mode = mode;
+        config.profile.install.installer.args = args.to_string();
+        config.profile.install.installer.timeout_secs = 30;
+        config
+    }
+
+    fn installer_release(setup_bytes: &[u8]) -> ReleaseInfo {
+        ReleaseInfo {
+            version: "1.1.0".to_string(),
+            tag_name: "v1.1.0".to_string(),
+            asset_name: "vectorcraft-1.1.0-setup.exe".to_string(),
+            asset_size_bytes: setup_bytes.len() as u64,
+            download_url: "https://example.invalid/vectorcraft-1.1.0-setup.exe".to_string(),
+            sha256_digest: Some(sha256_bytes(setup_bytes)),
+            checked_at: "2026-12-16T00:00:00Z".to_string(),
+        }
+    }
+
+    fn run_installer_update(
+        config: &AppConfig,
+        platform: &FakePlatform,
+        setup_bytes: Vec<u8>,
+        events: &mut Vec<UiEvent>,
+    ) -> Result<(), CoreError> {
+        let release = installer_release(&setup_bytes);
+        let source = FakeReleaseSource {
+            release: release.clone(),
+            zip_bytes: setup_bytes,
+            fetch_calls: Cell::new(0),
+            cancel_on_download: false,
+        };
+        let cancel = AtomicBool::new(false);
+        run_update(
+            config,
+            &source,
+            platform,
+            false,
+            Some(release),
+            &cancel,
+            &mut |ev| events.push(ev),
+            &mut |_| ProcessDecision::CloseAndContinue,
+        )
+    }
+
+    #[test]
+    fn installer_update_runs_setup_with_folder_placeholder_and_verifies_version() {
+        let dir = TempDir::new().unwrap();
+        let app_dir = TempDir::new().unwrap();
+        seed_root(dir.path(), "1.0.0");
+        let config = make_installer_config(
+            dir.path(),
+            app_dir.path(),
+            InstallerMode::Silent,
+            "/S /DIR=\"{folder}\"",
+        );
+        let setup_bytes = b"MZ-fake-setup-1.1.0".to_vec();
+        let platform =
+            FakePlatform::new(vec![]).with_installer(dir.path(), 0, false, Some("1.1.0"));
+        let mut events = Vec::new();
+
+        run_installer_update(
+            &config,
+            &platform,
+            setup_bytes.clone(),
+            &mut events,
+        )
+        .unwrap();
+
+        let calls = platform.installer_calls.borrow();
+        assert_eq!(calls.len(), 1);
+        assert_eq!(calls[0].setup_name, "vectorcraft-1.1.0-setup.exe");
+        assert_eq!(calls[0].setup_bytes, setup_bytes);
+        assert_eq!(
+            calls[0].args,
+            format!("/S /DIR=\"{}\"", dir.path().display())
+        );
+        assert_eq!(calls[0].timeout, Some(Duration::from_secs(30)));
+        drop(calls);
+
+        assert_eq!(fs::read_to_string(dir.path().join("VERSION.txt")).unwrap(), "1.1.0");
+        assert_eq!(
+            fs::read_to_string(dir.path().join("VectorCraftData/ui.json")).unwrap(),
+            "{\"theme\":\"dark\"}"
+        );
+        assert_eq!(
+            AppState::load(app_dir.path()).unwrap().installed_tag.as_deref(),
+            Some("v1.1.0")
+        );
+        assert!(events.iter().any(|e| matches!(
+            e,
+            UiEvent::StepStarted {
+                step: StepId::RunInstaller,
+                ..
+            }
+        )));
+        assert!(events.iter().any(|e| matches!(
+            e,
+            UiEvent::StepCompleted {
+                step: StepId::RunInstaller,
+                ..
+            }
+        )));
+        assert!(!events.iter().any(|e| matches!(
+            e,
+            UiEvent::StepStarted {
+                step: StepId::InstallAndVerify,
+                ..
+            }
+        )));
+        assert!(events.iter().any(|e| matches!(e, UiEvent::CriticalPhaseEntered)));
+        assert!(events.iter().any(|e| matches!(e, UiEvent::CriticalPhaseExited)));
+        let backups = BackupStore::load_or_init(
+            dir.path(),
+            &config.profile.id,
+            config.profile.backups.keep,
+        )
+        .unwrap();
+        assert_eq!(backups.to_state().items.len(), 1);
+    }
+
+    #[test]
+    fn installer_interactive_update_uses_no_args_and_no_timeout() {
+        let dir = TempDir::new().unwrap();
+        let app_dir = TempDir::new().unwrap();
+        seed_root(dir.path(), "1.0.0");
+        let config = make_installer_config(
+            dir.path(),
+            app_dir.path(),
+            InstallerMode::Interactive,
+            "/S /SHOULD_BE_IGNORED",
+        );
+        let platform =
+            FakePlatform::new(vec![]).with_installer(dir.path(), 0, false, Some("1.1.0"));
+        let mut events = Vec::new();
+
+        run_installer_update(
+            &config,
+            &platform,
+            b"MZ-setup".to_vec(),
+            &mut events,
+        )
+        .unwrap();
+
+        let calls = platform.installer_calls.borrow();
+        assert_eq!(calls.len(), 1);
+        assert_eq!(calls[0].args, "");
+        assert_eq!(calls[0].timeout, None);
+    }
+
+    #[test]
+    fn installer_failure_exit_code_keeps_old_version_and_does_not_mark_tag() {
+        let dir = TempDir::new().unwrap();
+        let app_dir = TempDir::new().unwrap();
+        seed_root(dir.path(), "1.0.0");
+        let config = make_installer_config(
+            dir.path(),
+            app_dir.path(),
+            InstallerMode::Silent,
+            "/S",
+        );
+        let platform = FakePlatform::new(vec![]).with_installer(dir.path(), 5, false, None);
+        let mut events = Vec::new();
+
+        let err = run_installer_update(
+            &config,
+            &platform,
+            b"MZ-setup".to_vec(),
+            &mut events,
+        )
+        .unwrap_err();
+
+        assert!(err.user_message.contains("exit code 5"), "{}", err.user_message);
+        assert_eq!(fs::read_to_string(dir.path().join("VERSION.txt")).unwrap(), "1.0.0");
+        assert_eq!(AppState::load(app_dir.path()).unwrap().installed_tag, None);
+        assert!(events.iter().any(|e| matches!(
+            e,
+            UiEvent::StepFailed {
+                step: StepId::RunInstaller,
+                ..
+            }
+        )));
+    }
+
+    #[test]
+    fn installer_restart_exit_code_is_success_with_reminder() {
+        let dir = TempDir::new().unwrap();
+        let app_dir = TempDir::new().unwrap();
+        seed_root(dir.path(), "1.0.0");
+        let config = make_installer_config(
+            dir.path(),
+            app_dir.path(),
+            InstallerMode::Silent,
+            "/S",
+        );
+        let platform =
+            FakePlatform::new(vec![]).with_installer(dir.path(), 3010, false, Some("1.1.0"));
+        let mut events = Vec::new();
+
+        run_installer_update(
+            &config,
+            &platform,
+            b"MZ-setup".to_vec(),
+            &mut events,
+        )
+        .unwrap();
+
+        assert!(events.iter().any(|e| matches!(
+            e,
+            UiEvent::StepCompleted {
+                step: StepId::RunInstaller,
+                detail,
+                ..
+            } if detail.contains("restart")
+        )));
+        assert_eq!(
+            AppState::load(app_dir.path()).unwrap().installed_tag.as_deref(),
+            Some("v1.1.0")
+        );
+    }
+
+    #[test]
+    fn installer_stale_version_fails_verification_without_marking_tag() {
+        let dir = TempDir::new().unwrap();
+        let app_dir = TempDir::new().unwrap();
+        seed_root(dir.path(), "1.0.0");
+        let config = make_installer_config(
+            dir.path(),
+            app_dir.path(),
+            InstallerMode::Silent,
+            "/S",
+        );
+        let platform = FakePlatform::new(vec![]).with_installer(dir.path(), 0, false, None);
+        let mut events = Vec::new();
+
+        let err = run_installer_update(
+            &config,
+            &platform,
+            b"MZ-setup".to_vec(),
+            &mut events,
+        )
+        .unwrap_err();
+
+        assert!(
+            err.user_message.contains("could not be verified")
+                && err.user_message.contains("1.0.0"),
+            "{}",
+            err.user_message
+        );
+        assert_eq!(AppState::load(app_dir.path()).unwrap().installed_tag, None);
+        assert!(events.iter().any(|e| matches!(
+            e,
+            UiEvent::StepFailed {
+                step: StepId::RunInstaller,
+                ..
+            }
+        )));
+    }
+
+    #[test]
+    fn installer_timeout_reports_error_without_marking_tag() {
+        let dir = TempDir::new().unwrap();
+        let app_dir = TempDir::new().unwrap();
+        seed_root(dir.path(), "1.0.0");
+        let config = make_installer_config(
+            dir.path(),
+            app_dir.path(),
+            InstallerMode::Silent,
+            "/S",
+        );
+        let platform = FakePlatform::new(vec![]).with_installer(dir.path(), 0, true, None);
+        let mut events = Vec::new();
+
+        let err = run_installer_update(
+            &config,
+            &platform,
+            b"MZ-setup".to_vec(),
+            &mut events,
+        )
+        .unwrap_err();
+
+        assert!(
+            err.user_message.contains("did not finish within 30 seconds"),
+            "{}",
+            err.user_message
+        );
+        assert_eq!(AppState::load(app_dir.path()).unwrap().installed_tag, None);
     }
 }

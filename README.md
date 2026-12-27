@@ -50,7 +50,7 @@ Adding an app does not change its files. Nothing is guessed: you choose from wha
 <br clear="right">
 
 > [!WARNING]
-> **Everything you do not choose to keep is deleted when updating.** It remains in the backup made just before.
+> **Portable apps: everything you do not choose to keep is deleted when updating.** It remains in the backup made just before. Installer updates skip that cleanup; the installer manages its own files.
 
 <details>
 <summary><b>Apps that are a single <code>.exe</code></b></summary>
@@ -63,6 +63,21 @@ Apps such as `yt-dlp.exe`, `jq-windows-amd64.exe`, or `rufus-4.16.exe` can be ad
 3. Add the app and click **Install**.
 
 If the app later creates settings next to its `.exe`, check them in `⋯` → **Edit**.
+
+</details>
+
+<details>
+<summary><b>Apps whose release is an installer <code>.exe</code></b></summary>
+<br>
+
+For apps already installed by a downloaded `.exe` package:
+
+1. Choose the app's existing installation folder and its main `.exe`.
+2. Look up the repository and pick the installer package, then choose **Installer - run the downloaded .exe**.
+3. Pick **Interactive** to show the installer window, or **Silent** and enter the installer's own arguments. `{folder}` is replaced with the app folder; add quotes yourself if the installer needs them (for example `/DIR="{folder}"`).
+4. Add the app. Updates verify the package, back up the folder, run the installer, and check the installed executable's version before marking the update as done.
+
+Backups cover only the files inside the app folder; changes the installer makes elsewhere (registry, services, AppData, other folders) cannot be rolled back. Data listed under `preserve` is left alone and is not included in backups. `.msi` packages are not supported.
 
 </details>
 
@@ -87,8 +102,8 @@ Export with `⋯` → **Export JSON**, and load one with `+` → **Import JSON�
 
 ## Good to know
 
-- **Supported:** portable `.zip` packages and standalone `.exe` files.
-- **Not supported:** installers (`.msi`, `setup.exe`) and `.7z` or `.rar` packages.
+- **Supported:** portable `.zip` packages, standalone `.exe` files, and `.exe` installers marked as Installer.
+- **Not supported:** `.msi` packages, other installer formats, and `.7z` or `.rar` packages.
 - **GitHub token:** optional. Without one, GitHub allows 60 requests per hour. To raise the limit, set `GITHUB_TOKEN` or create `craft-updater.toml` next to the executable, and never share that file:
 
   ```toml

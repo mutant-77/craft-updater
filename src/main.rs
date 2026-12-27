@@ -20,6 +20,7 @@ enum PreviewState {
     NoApps,
     Apps,
     Form,
+    Installer,
     Warning,
     Remove,
 }
@@ -42,6 +43,7 @@ impl PreviewState {
                     "noapps" => Self::NoApps,
                     "apps" => Self::Apps,
                     "form" => Self::Form,
+                    "installer" => Self::Installer,
                     "warning" => Self::Warning,
                     "remove" => Self::Remove,
                     _ => Self::Available,
@@ -148,6 +150,22 @@ fn fill_form(ui: &MainWindow, checked: &[&str]) {
     ui.set_form_open(true);
 }
 
+fn fill_installer_form(ui: &MainWindow) {
+    fill_form(ui, &["data"]);
+    let form = ui.global::<FormBridge>();
+    form.set_assets(str_model(&["demo-1.5.0-installer.exe"]));
+    form.set_selected_asset("demo-1.5.0-installer.exe".into());
+    form.set_exes(str_model(&["demo.exe"]));
+    form.set_selected_exe("demo.exe".into());
+    form.set_exe_version_text("v1.4.2".into());
+    form.set_exe_package(true);
+    form.set_fixed_name(false);
+    form.set_installer(true);
+    form.set_installer_silent(true);
+    form.set_installer_args("/S /DIR=\"{folder}\"".into());
+    form.set_installer_suggested(false);
+}
+
 fn apply_preview(ui: &MainWindow, state: PreviewState) {
     if state == PreviewState::NoApps {
         controller::apply_empty_apps_to_ui(ui);
@@ -206,6 +224,7 @@ fn apply_preview(ui: &MainWindow, state: PreviewState) {
         PreviewState::Available
         | PreviewState::Apps
         | PreviewState::Form
+        | PreviewState::Installer
         | PreviewState::Warning
         | PreviewState::Remove => {
             ui.set_active_tab(AppTab::Update);
@@ -223,6 +242,7 @@ fn apply_preview(ui: &MainWindow, state: PreviewState) {
             ui.set_primary_enabled(true);
             match state {
                 PreviewState::Form => fill_form(ui, &["data"]),
+                PreviewState::Installer => fill_installer_form(ui),
                 PreviewState::Warning => fill_form(ui, &["data", "config.json"]),
                 PreviewState::Remove => {
                     // El cambio de `app-id` cierra la confirmación: se procesa antes de abrirla.
@@ -483,6 +503,10 @@ fn wire_preview_callbacks(ui: &MainWindow) {
     form.on_pick_folder(|| eprintln!("[preview] form-pick-folder"));
     form.on_select_exe(|e| eprintln!("[preview] form-select-exe: {e}"));
     form.on_toggle_preserve(|l| eprintln!("[preview] form-toggle-preserve: {l}"));
+    form.on_use_portable(|| eprintln!("[preview] form-use-portable"));
+    form.on_use_installer(|| eprintln!("[preview] form-use-installer"));
+    form.on_set_installer_silent(|s| eprintln!("[preview] form-set-installer-silent: {s}"));
+    form.on_installer_args_edited(|a| eprintln!("[preview] form-installer-args-edited: {a}"));
     form.on_save(|| eprintln!("[preview] form-save"));
 }
 

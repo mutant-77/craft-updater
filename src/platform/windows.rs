@@ -74,6 +74,16 @@ impl PlatformOps for WindowsPlatform {
     fn stop_processes(&self, pids: &[u32], timeout: Duration) -> Result<(), CoreError> {
         stop_processes_impl(pids, timeout)
     }
+
+    fn run_installer(
+        &self,
+        setup_path: &Path,
+        args: &str,
+        timeout: Option<Duration>,
+        on_wait: &mut dyn FnMut(),
+    ) -> Result<crate::core::installer::InstallerOutcome, CoreError> {
+        crate::core::installer::run_setup(setup_path, args, timeout, on_wait)
+    }
 }
 
 fn to_wide_null(s: &OsStr) -> Vec<u16> {
