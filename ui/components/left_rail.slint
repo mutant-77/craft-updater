@@ -42,6 +42,10 @@ export component LeftRail inherits Rectangle {
     callback edit-app();
     callback export-app();
     callback remove-app();
+    callback open-token-dialog();
+
+    in property <bool> token-configured: false;
+    in property <string> token-status-text: "Not set";
 
     changed app-id => {
         root.menu-open = false;
@@ -263,6 +267,56 @@ export component LeftRail inherits Rectangle {
         // Bloque inferior: versiones + indicador de protección
         VerticalLayout {
             spacing: 10px;
+
+            Rectangle {
+                height: 30px;
+                border-radius: Theme.radius-btn;
+                border-width: 1px;
+                border-color: token-touch.has-hover ? #46464f : Theme.border-subtle;
+                background: token-touch.has-hover ? Theme.card-hover : Theme.card-inner;
+
+                HorizontalLayout {
+                    padding-left: 10px;
+                    padding-right: 10px;
+                    spacing: 6px;
+                    alignment: space-between;
+
+                    HorizontalLayout {
+                        spacing: 6px;
+
+                        Rectangle {
+                            width: 7px;
+                            height: 7px;
+                            border-radius: 3.5px;
+                            y: (parent.height - self.height) / 2;
+                            background: root.token-configured ? Theme.ok : Theme.text-dim;
+                        }
+
+                        Text {
+                            text: "GitHub token";
+                            font-family: Theme.font-ui;
+                            font-size: 11.5px;
+                            color: Theme.text;
+                            vertical-alignment: center;
+                        }
+                    }
+
+                    Text {
+                        text: root.token-status-text;
+                        font-family: Theme.font-ui;
+                        font-size: 11px;
+                        color: root.token-configured ? Theme.ok : Theme.text-dim;
+                        vertical-alignment: center;
+                    }
+                }
+
+                token-touch := TouchArea {
+                    mouse-cursor: pointer;
+                    clicked => {
+                        root.open-token-dialog();
+                    }
+                }
+            }
 
             Rectangle {
                 background: Theme.card-inner;

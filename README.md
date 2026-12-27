@@ -89,7 +89,7 @@ Export with `⋯` → **Export JSON**, and load one with `+` → **Import JSON�
 
 - **Supported:** portable `.zip` packages and standalone `.exe` files.
 - **Not supported:** installers (`.msi`, `setup.exe`) and `.7z` or `.rar` packages.
-- **GitHub token:** optional. Without one, GitHub allows 60 requests per hour. To raise the limit, set `GITHUB_TOKEN` or create `craft-updater.toml` next to the executable, and never share that file:
+- **GitHub token:** optional. Without one, GitHub allows 60 requests per hour. To raise the limit, click **GitHub token** in the sidebar and paste a token: it is saved locally in `craft-updater.toml` next to the executable. You can also set `GITHUB_TOKEN` (it takes precedence over the saved token) or edit that file by hand, and never share it:
 
   ```toml
   github_token = "your-token"

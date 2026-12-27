@@ -472,6 +472,10 @@ fn wire_preview_callbacks(ui: &MainWindow) {
     ui.on_edit_app(|| eprintln!("[preview] edit-app"));
     ui.on_export_app(|| eprintln!("[preview] export-app"));
     ui.on_remove_app(|| eprintln!("[preview] remove-app"));
+    ui.on_open_token_dialog(|| eprintln!("[preview] open-token-dialog"));
+    ui.on_close_token_dialog(|| eprintln!("[preview] close-token-dialog"));
+    ui.on_save_token(|t| eprintln!("[preview] save-token: {t}"));
+    ui.on_clear_token(|| eprintln!("[preview] clear-token"));
     let form = ui.global::<FormBridge>();
     form.on_cancel(|| eprintln!("[preview] form-cancel"));
     form.on_back(|| eprintln!("[preview] form-back"));

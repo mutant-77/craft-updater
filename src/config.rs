@@ -5,11 +5,13 @@ use serde::Deserialize;
 use std::fs;
 use std::path::PathBuf;
 
+pub const CONFIG_FILE_NAME: &str = "craft-updater.toml";
+
 pub const UPDATER_ITEMS: &[&str] = &[
     ".craft-updater-backups",
     "backups",
     "craft-updater.exe",
-    "craft-updater.toml",
+    CONFIG_FILE_NAME,
     "vc-updater.exe",
     "vc-updater.toml",
     "vc-updater",
@@ -35,11 +37,23 @@ impl PreserveRules {
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum TokenSource {
+    #[default]
+    None,
+    Environment,
+    ConfigFile,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Globals {
     pub apps_dir: PathBuf,
     pub exe_name: Option<String>,
     pub github_token: Option<String>,
+    pub token_source: TokenSource,
+    pub token_saved_in_file: bool,
+    config_path: PathBuf,
+    env_token: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -87,7 +101,7 @@ impl Globals {
         exe_name: Option<String>,
         env_token: Option<String>,
     ) -> Result<Self, CoreError> {
-        let toml_path = exe_dir.join("craft-updater.toml");
+        let toml_path = exe_dir.join(CONFIG_FILE_NAME);
         let toml_cfg = if toml_path.exists() {
             let content = fs::read_to_string(&toml_path).map_err(|e| {
                 CoreError::new(
@@ -105,14 +119,104 @@ impl Globals {
             TomlConfig::default()
         };
 
-        let github_token = clean_non_empty(env_token)
-            .or_else(|| clean_non_empty(toml_cfg.github_token));
+        let env_token = clean_non_empty(env_token);
+        let file_token = clean_non_empty(toml_cfg.github_token);
+        let token_saved_in_file = file_token.is_some();
+        let (github_token, token_source) = resolve_token(env_token.clone(), file_token);
 
         Ok(Self {
             apps_dir: exe_dir.join("apps"),
             exe_name: clean_non_empty(exe_name),
             github_token,
+            token_source,
+            token_saved_in_file,
+            config_path: toml_path,
+            env_token,
         })
+    }
+
+    /// Saves (or removes, with `None`) the token in `craft-updater.toml` next to the
+    /// executable and refreshes the effective token. `GITHUB_TOKEN` still takes precedence.
+    pub fn save_token(&mut self, token: Option<&str>) -> Result<(), CoreError> {
+        let token = match token {
+            Some(raw) => {
+                let trimmed = raw.trim();
+                if trimmed.is_empty() {
+                    return Err(CoreError::new(
+                        "Enter a GitHub token.",
+                        "save_token received an empty token",
+                    ));
+                }
+                if trimmed.chars().any(|c| c.is_whitespace() || c.is_control()) {
+                    return Err(CoreError::new(
+                        "The token cannot contain spaces or line breaks.",
+                        "save_token received whitespace or control characters",
+                    ));
+                }
+                Some(trimmed.to_string())
+            }
+            None => None,
+        };
+
+        let mut table: toml::Table = if self.config_path.exists() {
+            let content = fs::read_to_string(&self.config_path).map_err(|e| {
+                CoreError::new(
+                    "Could not read the configuration file craft-updater.toml.",
+                    format!("Failed to read {}: {e}", self.config_path.display()),
+                )
+            })?;
+            content.parse::<toml::Table>().map_err(|e| {
+                CoreError::new(
+                    "The craft-updater.toml file has an invalid format.",
+                    format!("Failed to parse {}: {e}", self.config_path.display()),
+                )
+            })?
+        } else {
+            toml::Table::new()
+        };
+
+        match &token {
+            Some(value) => {
+                table.insert(
+                    "github_token".to_string(),
+                    toml::Value::String(value.clone()),
+                );
+            }
+            None => {
+                table.remove("github_token");
+            }
+        }
+
+        let body = toml::to_string_pretty(&table).map_err(|e| {
+            CoreError::new(
+                "Could not save the GitHub token.",
+                format!("Failed to serialize {}: {e}", self.config_path.display()),
+            )
+        })?;
+        fs::write(&self.config_path, body).map_err(|e| {
+            CoreError::new(
+                "Could not save the GitHub token next to the executable.",
+                format!("Failed to write {}: {e}", self.config_path.display()),
+            )
+        })?;
+
+        let token_saved_in_file = token.is_some();
+        let (github_token, token_source) = resolve_token(self.env_token.clone(), token);
+        self.github_token = github_token;
+        self.token_source = token_source;
+        self.token_saved_in_file = token_saved_in_file;
+        Ok(())
+    }
+}
+
+fn resolve_token(
+    env_token: Option<String>,
+    file_token: Option<String>,
+) -> (Option<String>, TokenSource) {
+    match (env_token, file_token) {
+        (Some(token), _) => (Some(token), TokenSource::Environment),
+        (None, Some(token)) => (Some(token), TokenSource::ConfigFile),
+        (None, None) => (None, TokenSource::None),
     }
 }
 
@@ -143,7 +247,7 @@ fn clean_non_empty(value: Option<String>) -> Option<String> {
 
 #[cfg(test)]
 mod tests {
-    use super::{AppConfig, Globals, PreserveRules};
+    use super::{AppConfig, Globals, PreserveRules, TokenSource};
     use crate::apps::{AppState, RegisteredApp};
     use crate::profile::test_profile;
     use std::fs;
@@ -219,6 +323,8 @@ mod tests {
         .unwrap();
         let cfg_env = AppConfig::new(&globals_env, sample_app(install_dir.path(), app_dir.path()));
         assert_eq!(cfg_env.github_token.as_deref(), Some("env_tok"));
+        assert_eq!(globals_env.token_source, TokenSource::Environment);
+        assert!(globals_env.token_saved_in_file);
         assert_eq!(
             cfg_env.profile.source.repo,
             test_profile().source.repo
@@ -232,6 +338,8 @@ mod tests {
         .unwrap();
         let cfg_toml = AppConfig::new(&globals_toml, sample_app(install_dir.path(), app_dir.path()));
         assert_eq!(cfg_toml.github_token.as_deref(), Some("toml_tok"));
+        assert_eq!(globals_toml.token_source, TokenSource::ConfigFile);
+        assert!(globals_toml.token_saved_in_file);
 
         let empty_dir = TempDir::new().unwrap();
         let globals_none = Globals::from_parts(
@@ -242,6 +350,77 @@ mod tests {
         .unwrap();
         let cfg_none = AppConfig::new(&globals_none, sample_app(install_dir.path(), app_dir.path()));
         assert_eq!(cfg_none.github_token, None);
+        assert_eq!(globals_none.token_source, TokenSource::None);
+        assert!(!globals_none.token_saved_in_file);
+    }
+
+    #[test]
+    fn saving_token_persists_it_next_to_the_executable() {
+        let dir = TempDir::new().unwrap();
+        let mut globals = Globals::from_parts(dir.path().to_path_buf(), None, None).unwrap();
+
+        globals.save_token(Some("  ghp_new  ")).unwrap();
+        assert_eq!(globals.github_token.as_deref(), Some("ghp_new"));
+        assert_eq!(globals.token_source, TokenSource::ConfigFile);
+        assert!(globals.token_saved_in_file);
+
+        let reloaded = Globals::from_parts(dir.path().to_path_buf(), None, None).unwrap();
+        assert_eq!(reloaded.github_token.as_deref(), Some("ghp_new"));
+        assert_eq!(reloaded.token_source, TokenSource::ConfigFile);
+        assert!(reloaded.token_saved_in_file);
+    }
+
+    #[test]
+    fn clearing_saved_token_keeps_other_toml_keys() {
+        let dir = TempDir::new().unwrap();
+        fs::write(
+            dir.path().join("craft-updater.toml"),
+            "repo = \"legacy/repo\"\ngithub_token = \"old\"\n",
+        )
+        .unwrap();
+        let mut globals = Globals::from_parts(dir.path().to_path_buf(), None, None).unwrap();
+
+        globals.save_token(None).unwrap();
+        assert_eq!(globals.github_token, None);
+        assert_eq!(globals.token_source, TokenSource::None);
+        assert!(!globals.token_saved_in_file);
+
+        let content = fs::read_to_string(dir.path().join("craft-updater.toml")).unwrap();
+        assert!(!content.contains("github_token"));
+        let table: toml::Table = content.parse().unwrap();
+        assert_eq!(table.get("repo").and_then(|v| v.as_str()), Some("legacy/repo"));
+    }
+
+    #[test]
+    fn environment_token_still_wins_over_a_saved_token() {
+        let dir = TempDir::new().unwrap();
+        let mut globals = Globals::from_parts(
+            dir.path().to_path_buf(),
+            None,
+            Some("env_tok".to_string()),
+        )
+        .unwrap();
+
+        globals.save_token(Some("file_tok")).unwrap();
+        assert_eq!(globals.github_token.as_deref(), Some("env_tok"));
+        assert_eq!(globals.token_source, TokenSource::Environment);
+        assert!(globals.token_saved_in_file);
+
+        let reloaded = Globals::from_parts(dir.path().to_path_buf(), None, None).unwrap();
+        assert_eq!(reloaded.github_token.as_deref(), Some("file_tok"));
+        assert_eq!(reloaded.token_source, TokenSource::ConfigFile);
+    }
+
+    #[test]
+    fn saving_token_rejects_empty_or_whitespace_tokens() {
+        let dir = TempDir::new().unwrap();
+        let mut globals = Globals::from_parts(dir.path().to_path_buf(), None, None).unwrap();
+
+        assert!(globals.save_token(Some("   ")).is_err());
+        assert!(globals.save_token(Some("ghp_two words")).is_err());
+        assert!(globals.save_token(Some("ghp_line\nbreak")).is_err());
+        assert!(!dir.path().join("craft-updater.toml").exists());
+        assert_eq!(globals.github_token, None);
     }
 
     #[test]
