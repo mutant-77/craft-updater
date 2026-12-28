@@ -1,7 +1,7 @@
 use crate::core::events::CoreError;
 use crate::core::version::Version;
 use crate::profile::{
-    AppProfile, DEFAULT_INSTALLER_TIMEOUT_SECS, InstallMethod, InstallerMode,
+    AppProfile, DEFAULT_INSTALLER_TIMEOUT_SECS, InstallMethod, InstallerKind, InstallerMode,
 };
 use serde_json::{Map, Value, json};
 use std::fs;
@@ -17,6 +17,7 @@ pub struct FormFields {
     pub version_source_exe: bool,
     pub preserve: Vec<String>,
     pub install_method: InstallMethod,
+    pub installer_kind: InstallerKind,
     pub installer_mode: InstallerMode,
     pub installer_args: String,
 }
@@ -170,6 +171,18 @@ pub fn build_profile_json(
         InstallMethod::Installer => {
             install.insert("method".to_string(), Value::String("installer".to_string()));
             let installer = ensure_object(install, "installer");
+            installer.insert(
+                "type".to_string(),
+                Value::String(
+                    match f.installer_kind {
+                        InstallerKind::Auto => "auto",
+                        InstallerKind::Inno => "inno",
+                        InstallerKind::Nsis => "nsis",
+                        InstallerKind::Custom => "custom",
+                    }
+                    .to_string(),
+                ),
+            );
             installer.insert(
                 "mode".to_string(),
                 Value::String(
@@ -337,6 +350,7 @@ mod tests {
             version_source_exe: true,
             preserve: vec!["data".to_string()],
             install_method: InstallMethod::Portable,
+            installer_kind: InstallerKind::Auto,
             installer_mode: InstallerMode::Interactive,
             installer_args: String::new(),
         };
@@ -381,6 +395,7 @@ mod tests {
             version_source_exe: false,
             preserve: vec!["data".to_string(), "mods".to_string()],
             install_method: InstallMethod::Portable,
+            installer_kind: InstallerKind::Auto,
             installer_mode: InstallerMode::Interactive,
             installer_args: String::new(),
         };
@@ -407,12 +422,14 @@ mod tests {
             version_source_exe: true,
             preserve: vec!["data".to_string()],
             install_method: InstallMethod::Installer,
+            installer_kind: InstallerKind::Inno,
             installer_mode: InstallerMode::Silent,
             installer_args: "  /S /DIR=\"{folder}\"  ".to_string(),
         };
         let json = build_profile_json(None, "demo", &installer).unwrap();
         let parsed = AppProfile::from_json(&json).unwrap();
         assert_eq!(parsed.install.method, InstallMethod::Installer);
+        assert_eq!(parsed.install.installer.kind, InstallerKind::Inno);
         assert_eq!(parsed.install.installer.mode, InstallerMode::Silent);
         assert_eq!(parsed.install.installer.args, "/S /DIR=\"{folder}\"");
         assert_eq!(

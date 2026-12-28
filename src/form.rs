@@ -7,9 +7,11 @@ use craft_updater::apps::{register, unregister};
 use craft_updater::config::AppConfig;
 use craft_updater::core::events::CoreError;
 use craft_updater::core::github::{API_TIMEOUT, GitHubClient, LatestAssets};
+use craft_updater::core::installer::{self, InstallerFlavor};
 use craft_updater::core::version::Version;
 use craft_updater::profile::{
-    AppProfile, InstallMethod, InstallerMode, SourceSpec, VersionSource, VersionSpec,
+    AppProfile, InstallMethod, InstallerKind, InstallerMode, SourceSpec, VersionSource,
+    VersionSpec,
 };
 use craft_updater::profile_form::{
     FormFields, asset_pattern, build_profile_json, id_from_repo, list_exes, list_top_entries,
@@ -76,6 +78,7 @@ pub struct FormState {
     pub original_version: Option<VersionSpec>,
     pub preserve_items: Vec<PreserveItem>,
     pub install_method: InstallMethod,
+    pub installer_kind: InstallerKind,
     pub installer_mode: InstallerMode,
     pub installer_args: String,
 }
@@ -152,6 +155,7 @@ impl FormState {
             tag_prefix: profile.source.tag_prefix.clone(),
             original_version: Some(profile.version.clone()),
             install_method: profile.install.method,
+            installer_kind: profile.install.installer.kind,
             installer_mode: profile.install.installer.mode,
             installer_args: profile.install.installer.args.clone(),
             preserve_items: profile
@@ -214,6 +218,11 @@ impl FormState {
         self.select_only_exe();
     }
 
+    pub fn set_installer_kind(&mut self, kind: InstallerKind) {
+        self.installer_kind = kind;
+        self.error = None;
+    }
+
     pub fn set_installer_silent(&mut self, silent: bool) {
         self.installer_mode = if silent {
             InstallerMode::Silent
@@ -226,6 +235,41 @@ impl FormState {
     pub fn set_installer_args(&mut self, text: &str) {
         self.installer_args = text.to_string();
         self.error = None;
+    }
+
+    fn installer_kind_name(&self) -> &'static str {
+        match self.installer_kind {
+            InstallerKind::Auto => "auto",
+            InstallerKind::Inno => "inno",
+            InstallerKind::Nsis => "nsis",
+            InstallerKind::Custom => "custom",
+        }
+    }
+
+    /// Command line that will be applied, with `{folder}` already resolved when possible.
+    fn installer_preview(&self) -> String {
+        if !self.is_installer() {
+            return String::new();
+        }
+        let folder = self
+            .folder
+            .clone()
+            .unwrap_or_else(|| PathBuf::from("{folder}"));
+        let args = self.installer_args.trim();
+        if !args.is_empty() {
+            return installer::substitute_folder(args, &folder);
+        }
+        let silent = self.installer_mode == InstallerMode::Silent;
+        match self.installer_kind {
+            InstallerKind::Inno => installer::preset_args(InstallerFlavor::Inno, silent, &folder),
+            InstallerKind::Nsis => installer::preset_args(InstallerFlavor::Nsis, silent, &folder),
+            InstallerKind::Custom => "Enter custom arguments containing {folder}.".to_string(),
+            InstallerKind::Auto => format!(
+                "Detected when updating:\nInno Setup: {}\nNSIS: {}",
+                installer::preset_args(InstallerFlavor::Inno, silent, &folder),
+                installer::preset_args(InstallerFlavor::Nsis, silent, &folder)
+            ),
+        }
     }
 
     pub fn set_repo(&mut self, text: &str) {
@@ -491,14 +535,20 @@ impl FormState {
             return Err(CoreError::new(message, "exe asset without version.exe"));
         }
         let installer = self.is_installer();
-        if installer
-            && self.installer_mode == InstallerMode::Silent
-            && self.installer_args.trim().is_empty()
-        {
-            return Err(CoreError::new(
-                "Enter the installer arguments for silent mode.",
-                "installer mode silent without args",
-            ));
+        if installer {
+            let args = self.installer_args.trim();
+            if self.installer_kind == InstallerKind::Custom && args.is_empty() {
+                return Err(CoreError::new(
+                    "Enter custom installer arguments containing {folder}.",
+                    "custom installer type without args",
+                ));
+            }
+            if !args.is_empty() && !args.contains("{folder}") {
+                return Err(CoreError::new(
+                    "The arguments must include {folder} so the installer targets the app folder.",
+                    "installer args without {folder}",
+                ));
+            }
         }
         Ok(FormFields {
             repo: repo.to_string(),
@@ -513,10 +563,15 @@ impl FormState {
             } else {
                 InstallMethod::Portable
             },
+            installer_kind: if installer {
+                self.installer_kind
+            } else {
+                InstallerKind::Auto
+            },
             installer_mode: if installer {
                 self.installer_mode
             } else {
-                InstallerMode::Interactive
+                InstallerMode::Silent
             },
             installer_args: if installer {
                 self.installer_args.trim().to_string()
@@ -624,8 +679,10 @@ impl FormState {
         b.set_fixed_name(self.fixed_name());
         b.set_exe_package(self.is_exe_asset());
         b.set_installer(self.is_installer());
+        b.set_installer_kind(self.installer_kind_name().into());
         b.set_installer_silent(self.installer_mode == InstallerMode::Silent);
         b.set_installer_args(self.installer_args.as_str().into());
+        b.set_installer_preview(self.installer_preview().into());
         b.set_installer_suggested(self.installer_suggested());
         b.set_selected_exe(self.selected_exe.as_deref().unwrap_or("").into());
         let missing = self
@@ -971,9 +1028,21 @@ pub fn wire(ui: &MainWindow) {
     b.on_toggle_preserve(|l| edit(|form, _| form.toggle_preserve(l.as_str())));
     b.on_use_portable(|| edit(|form, _| form.set_install_method(InstallMethod::Portable)));
     b.on_use_installer(|| edit(|form, _| form.set_install_method(InstallMethod::Installer)));
+    b.on_set_installer_kind(|kind| {
+        edit(|form, _| form.set_installer_kind(installer_kind_from_str(kind.as_str())))
+    });
     b.on_set_installer_silent(|silent| edit(|form, _| form.set_installer_silent(silent)));
     b.on_installer_args_edited(|t| edit(|form, _| form.set_installer_args(t.as_str())));
     b.on_save(save);
+}
+
+fn installer_kind_from_str(value: &str) -> InstallerKind {
+    match value {
+        "inno" => InstallerKind::Inno,
+        "nsis" => InstallerKind::Nsis,
+        "custom" => InstallerKind::Custom,
+        _ => InstallerKind::Auto,
+    }
 }
 
 #[cfg(test)]
@@ -1405,15 +1474,28 @@ mod tests {
         assert_eq!(form.selected_exe.as_deref(), Some("demo.exe"));
         assert!(form.new_exe().is_none());
         assert_eq!(form.available_exes(), vec!["demo.exe"]);
+        assert_eq!(form.installer_mode, InstallerMode::Silent);
+        assert_eq!(form.installer_kind, InstallerKind::Auto);
+        assert_eq!(
+            form.to_fields().unwrap().installer_args,
+            "",
+            "automatic presets need no manual arguments"
+        );
 
-        form.set_installer_silent(true);
+        form.set_installer_kind(InstallerKind::Custom);
         assert_eq!(
             form.to_fields().unwrap_err().user_message,
-            "Enter the installer arguments for silent mode."
+            "Enter custom installer arguments containing {folder}."
+        );
+        form.set_installer_args("  /S  ");
+        assert_eq!(
+            form.to_fields().unwrap_err().user_message,
+            "The arguments must include {folder} so the installer targets the app folder."
         );
         form.set_installer_args("  /S /DIR=\"{folder}\"  ");
         let fields = form.to_fields().unwrap();
         assert_eq!(fields.install_method, InstallMethod::Installer);
+        assert_eq!(fields.installer_kind, InstallerKind::Custom);
         assert_eq!(fields.installer_mode, InstallerMode::Silent);
         assert_eq!(fields.installer_args, "/S /DIR=\"{folder}\"");
         assert_eq!(fields.version_exe.as_deref(), Some("demo.exe"));
@@ -1422,9 +1504,36 @@ mod tests {
         assert_eq!(id, "demo");
         let saved = AppProfile::from_json(&json).unwrap();
         assert_eq!(saved.install.method, InstallMethod::Installer);
+        assert_eq!(saved.install.installer.kind, InstallerKind::Custom);
         assert_eq!(saved.install.installer.mode, InstallerMode::Silent);
         assert_eq!(saved.install.installer.args, "/S /DIR=\"{folder}\"");
         assert_eq!(saved.version.exe.as_deref(), Some("demo.exe"));
+    }
+
+    #[test]
+    fn installer_defaults_to_silent_with_automatic_arguments_preview() {
+        let folder = TempDir::new().unwrap();
+        std::fs::write(folder.path().join("demo.exe"), b"").unwrap();
+        let mut form = repo_form();
+        form.set_folder(folder.path().to_path_buf(), None);
+        form.select_asset("demo-1.2.3-setup.exe");
+        form.set_install_method(InstallMethod::Installer);
+
+        assert_eq!(form.installer_mode, InstallerMode::Silent);
+        assert_eq!(form.installer_kind, InstallerKind::Auto);
+        let preview = form.installer_preview();
+        assert!(preview.contains("Inno Setup: /VERYSILENT /SUPPRESSMSGBOXES /NORESTART /DIR=\""), "{preview}");
+        assert!(preview.contains("NSIS: /S /D="), "{preview}");
+
+        form.set_installer_kind(InstallerKind::Inno);
+        assert!(form.installer_preview().starts_with("/VERYSILENT"));
+        form.set_installer_kind(InstallerKind::Nsis);
+        assert!(form.installer_preview().starts_with("/S /D="));
+        form.set_installer_silent(false);
+        assert_eq!(
+            form.installer_preview(),
+            format!("/D={}", folder.path().display())
+        );
     }
 
     #[test]
@@ -1457,21 +1566,23 @@ mod tests {
             .replace("demo-{version}.zip", "demo-{version}-setup.exe")
             .replace(
                 r#""install": { "preserve": ["gone"], "verify_unchanged": ["keep.dat"] },"#,
-                r#""install": { "preserve": ["gone"], "verify_unchanged": ["keep.dat"], "method": "installer", "installer": { "mode": "silent", "args": "/S /DIR=\"{folder}\"", "timeout_secs": 120 } }, "version": { "source": "exe", "exe": "demo.exe" },"#,
+                r#""install": { "preserve": ["gone"], "verify_unchanged": ["keep.dat"], "method": "installer", "installer": { "type": "inno", "mode": "silent", "args": "/DIR=\"{folder}\"", "timeout_secs": 120 } }, "version": { "source": "exe", "exe": "demo.exe" },"#,
             );
         std::fs::create_dir(apps.path().join("demo")).unwrap();
         std::fs::write(apps.path().join("demo").join("profile.json"), &raw).unwrap();
         let profile = AppProfile::from_json(&raw).unwrap();
         let mut form = FormState::for_edit(&profile, folder.path().to_path_buf(), None);
         assert!(form.is_installer());
+        assert_eq!(form.installer_kind, InstallerKind::Inno);
         assert_eq!(form.installer_mode, InstallerMode::Silent);
-        assert_eq!(form.installer_args, "/S /DIR=\"{folder}\"");
+        assert_eq!(form.installer_args, "/DIR=\"{folder}\"");
         assert_eq!(form.selected_exe.as_deref(), Some("demo.exe"));
 
         form.set_installer_args("/S /DIR=\"{folder}\" /NORESTART");
         let (_, json, _) = form.prepare_save(apps.path()).unwrap();
         let saved = AppProfile::from_json(&json).unwrap();
         assert_eq!(saved.install.method, InstallMethod::Installer);
+        assert_eq!(saved.install.installer.kind, InstallerKind::Inno);
         assert_eq!(saved.install.installer.mode, InstallerMode::Silent);
         assert_eq!(saved.install.installer.args, "/S /DIR=\"{folder}\" /NORESTART");
         assert_eq!(saved.install.installer.timeout_secs, 120);

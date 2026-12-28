@@ -161,8 +161,13 @@ fn fill_installer_form(ui: &MainWindow) {
     form.set_exe_package(true);
     form.set_fixed_name(false);
     form.set_installer(true);
+    form.set_installer_kind("auto".into());
     form.set_installer_silent(true);
-    form.set_installer_args("/S /DIR=\"{folder}\"".into());
+    form.set_installer_args("".into());
+    form.set_installer_preview(
+        "Detected when updating:\nInno Setup: /VERYSILENT /SUPPRESSMSGBOXES /NORESTART /DIR=\"C:\\Apps\\Demo\"\nNSIS: /S /D=C:\\Apps\\Demo"
+            .into(),
+    );
     form.set_installer_suggested(false);
 }
 
@@ -505,6 +510,7 @@ fn wire_preview_callbacks(ui: &MainWindow) {
     form.on_toggle_preserve(|l| eprintln!("[preview] form-toggle-preserve: {l}"));
     form.on_use_portable(|| eprintln!("[preview] form-use-portable"));
     form.on_use_installer(|| eprintln!("[preview] form-use-installer"));
+    form.on_set_installer_kind(|k| eprintln!("[preview] form-set-installer-kind: {k}"));
     form.on_set_installer_silent(|s| eprintln!("[preview] form-set-installer-silent: {s}"));
     form.on_installer_args_edited(|a| eprintln!("[preview] form-installer-args-edited: {a}"));
     form.on_save(|| eprintln!("[preview] form-save"));

@@ -1,4 +1,5 @@
 use crate::core::events::CoreError;
+use std::fs;
 use std::path::Path;
 use std::time::Duration;
 
@@ -26,6 +27,63 @@ pub fn classify_exit_code(code: u32) -> InstallerExit {
 /// Replaces every `{folder}` placeholder with the installation folder.
 pub fn substitute_folder(args: &str, folder: &Path) -> String {
     args.replace("{folder}", &folder.display().to_string())
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum InstallerFlavor {
+    Inno,
+    Nsis,
+}
+
+fn contains_bytes(haystack: &[u8], needle: &[u8]) -> bool {
+    !needle.is_empty()
+        && haystack
+            .windows(needle.len())
+            .any(|window| window == needle)
+}
+
+fn contains_utf16le(haystack: &[u8], needle: &str) -> bool {
+    let pattern: Vec<u8> = needle
+        .encode_utf16()
+        .flat_map(u16::to_le_bytes)
+        .collect();
+    contains_bytes(haystack, &pattern)
+}
+
+/// Looks for well-known installer engine signatures inside the downloaded setup.
+pub fn detect_flavor(setup_path: &Path) -> Result<Option<InstallerFlavor>, CoreError> {
+    let bytes = fs::read(setup_path).map_err(|e| {
+        CoreError::new(
+            "Could not inspect the downloaded installer.",
+            format!("read {}: {e}", setup_path.display()),
+        )
+    })?;
+
+    let is_inno = contains_bytes(&bytes, b"Inno Setup Setup Data")
+        || contains_bytes(&bytes, b"Inno Setup")
+        || contains_utf16le(&bytes, "Inno Setup");
+    if is_inno {
+        return Ok(Some(InstallerFlavor::Inno));
+    }
+
+    if contains_bytes(&bytes, b"NullsoftInst") || contains_bytes(&bytes, b"Nullsoft.NSIS") {
+        return Ok(Some(InstallerFlavor::Nsis));
+    }
+
+    Ok(None)
+}
+
+/// Built-in arguments that always direct the installer to `folder`.
+pub fn preset_args(flavor: InstallerFlavor, silent: bool, folder: &Path) -> String {
+    let folder = folder.display();
+    match (flavor, silent) {
+        (InstallerFlavor::Inno, true) => {
+            format!("/VERYSILENT /SUPPRESSMSGBOXES /NORESTART /DIR=\"{folder}\"")
+        }
+        (InstallerFlavor::Inno, false) => format!("/DIR=\"{folder}\""),
+        (InstallerFlavor::Nsis, true) => format!("/S /D={folder}"),
+        (InstallerFlavor::Nsis, false) => format!("/D={folder}"),
+    }
 }
 
 #[cfg(windows)]
@@ -176,8 +234,13 @@ pub fn run_setup(
 
 #[cfg(test)]
 mod tests {
-    use super::{InstallerExit, classify_exit_code, substitute_folder};
+    use super::{
+        InstallerExit, InstallerFlavor, classify_exit_code, detect_flavor, preset_args,
+        substitute_folder,
+    };
+    use std::fs;
     use std::path::Path;
+    use tempfile::TempDir;
 
     #[test]
     fn exit_codes_are_classified() {
@@ -199,6 +262,56 @@ mod tests {
             r#"/VERYSILENT /DIR="C:\Apps\Demo" /LOG=C:\Apps\Demo\install.log"#
         );
         assert_eq!(substitute_folder("/S", Path::new(r"C:\Apps\Demo")), "/S");
+    }
+
+    #[test]
+    fn presets_always_pass_the_app_folder() {
+        let folder = Path::new(r"C:\Apps\Demo");
+        assert_eq!(
+            preset_args(InstallerFlavor::Inno, true, folder),
+            r#"/VERYSILENT /SUPPRESSMSGBOXES /NORESTART /DIR="C:\Apps\Demo""#
+        );
+        assert_eq!(
+            preset_args(InstallerFlavor::Inno, false, folder),
+            r#"/DIR="C:\Apps\Demo""#
+        );
+        assert_eq!(
+            preset_args(InstallerFlavor::Nsis, true, folder),
+            r"/S /D=C:\Apps\Demo"
+        );
+        assert_eq!(
+            preset_args(InstallerFlavor::Nsis, false, folder),
+            r"/D=C:\Apps\Demo"
+        );
+    }
+
+    #[test]
+    fn detects_inno_and_nsis_signatures() {
+        let dir = TempDir::new().unwrap();
+        let write = |name: &str, bytes: &[u8]| {
+            let path = dir.path().join(name);
+            fs::write(&path, bytes).unwrap();
+            path
+        };
+
+        let inno = write("inno.exe", b"MZ...Inno Setup Setup Data (6.5.0)...");
+        assert_eq!(detect_flavor(&inno).unwrap(), Some(InstallerFlavor::Inno));
+
+        let utf16: Vec<u8> = "Inno Setup"
+            .encode_utf16()
+            .flat_map(u16::to_le_bytes)
+            .collect();
+        let inno_utf16 = write("inno-utf16.exe", &[b"MZ".as_slice(), &utf16].concat());
+        assert_eq!(
+            detect_flavor(&inno_utf16).unwrap(),
+            Some(InstallerFlavor::Inno)
+        );
+
+        let nsis = write("nsis.exe", b"MZ...NullsoftInst...");
+        assert_eq!(detect_flavor(&nsis).unwrap(), Some(InstallerFlavor::Nsis));
+
+        let unknown = write("other.exe", b"MZ...custom bootstrapper...");
+        assert_eq!(detect_flavor(&unknown).unwrap(), None);
     }
 
     #[cfg(windows)]

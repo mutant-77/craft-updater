@@ -6,10 +6,10 @@ use crate::core::events::{
     UiEvent,
 };
 use crate::core::github::{ReleaseSource, strip_tag_prefix};
-use crate::core::installer::{self, InstallerExit, InstallerOutcome};
+use crate::core::installer::{self, InstallerExit, InstallerFlavor, InstallerOutcome};
 use crate::core::store::BackupStore;
 use crate::core::version::Version;
-use crate::profile::{InstallMethod, InstallerMode, VersionSource};
+use crate::profile::{InstallMethod, InstallerKind, InstallerMode, VersionSource};
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
@@ -882,13 +882,42 @@ fn execute_installer_update(
     on_event: &mut dyn FnMut(UiEvent),
 ) -> Result<String, CoreError> {
     let mode = config.profile.install.installer.mode;
-    let args = match mode {
-        InstallerMode::Silent => {
-            installer::substitute_folder(&config.profile.install.installer.args, &config.root)
+    let silent = mode == InstallerMode::Silent;
+    let override_args = config.profile.install.installer.args.trim();
+    let args = if override_args.is_empty() {
+        let flavor = match config.profile.install.installer.kind {
+            InstallerKind::Inno => InstallerFlavor::Inno,
+            InstallerKind::Nsis => InstallerFlavor::Nsis,
+            InstallerKind::Custom => {
+                return Err(CoreError::new(
+                    "Enter custom installer arguments containing {folder} in Edit.",
+                    "custom installer type without arguments",
+                ));
+            }
+            InstallerKind::Auto => match installer::detect_flavor(setup_path)? {
+                Some(flavor) => flavor,
+                None => {
+                    return Err(CoreError::new(
+                        "Could not detect the installer type, so it cannot be directed to the app folder. Open Edit and choose Inno Setup or NSIS, or enter custom arguments containing {folder}.",
+                        format!(
+                            "installer auto-detection failed for {}",
+                            setup_path.display()
+                        ),
+                    ));
+                }
+            },
+        };
+        installer::preset_args(flavor, silent, &config.root)
+    } else {
+        if !override_args.contains("{folder}") {
+            return Err(CoreError::new(
+                "The installer arguments must include {folder} so the installer targets the app folder.",
+                "installer args override without {folder}",
+            ));
         }
-        InstallerMode::Interactive => String::new(),
+        installer::substitute_folder(override_args, &config.root)
     };
-    let timeout = (mode == InstallerMode::Silent).then(|| {
+    let timeout = silent.then(|| {
         Duration::from_secs(config.profile.install.installer.timeout_secs)
     });
 
@@ -959,7 +988,10 @@ fn verify_installed_version(
     let path = config.root.join(exe);
     if !path.exists() {
         return Err(CoreError::new(
-            format!("Installation could not be verified: {exe} was not found in the app folder."),
+            format!(
+                "Installation could not be verified: {exe} was not found in the app folder ({}). The installer may have ignored the target folder or installed somewhere else.",
+                config.root.display()
+            ),
             format!("missing {} after the installer finished", path.display()),
         ));
     }
@@ -968,7 +1000,8 @@ fn verify_installed_version(
     if !installed.is_zero() && target_version > installed {
         return Err(CoreError::new(
             format!(
-                "Installation could not be verified: the installed version is still v{installed}, expected v{target}."
+                "Installation could not be verified: {} is still v{installed}, expected v{target}. The installer may have ignored the target folder or installed somewhere else.",
+                path.display()
             ),
             format!(
                 "post-install version mismatch for {}: expected {target}, got {installed}",
@@ -1218,7 +1251,9 @@ mod tests {
     };
     use crate::apps::AppState;
     use crate::config::AppConfig;
-    use crate::profile::{InstallMethod, InstallerMode, VersionSource, test_profile};
+    use crate::profile::{
+        InstallMethod, InstallerKind, InstallerMode, VersionSource, test_profile,
+    };
     use crate::core::archive::sha256_file;
     use crate::core::events::{
         CoreError, ProcessDecision, ProcessInfo, ReleaseInfo, StepId, UiEvent,
@@ -2714,6 +2749,7 @@ mod tests {
         config.profile.version.source = VersionSource::Exe;
         config.profile.version.exe = Some("VectorCraft.exe".to_string());
         config.profile.install.method = InstallMethod::Installer;
+        config.profile.install.installer.kind = InstallerKind::Inno;
         config.profile.install.installer.mode = mode;
         config.profile.install.installer.args = args.to_string();
         config.profile.install.installer.timeout_secs = 30;
@@ -2767,7 +2803,7 @@ mod tests {
             dir.path(),
             app_dir.path(),
             InstallerMode::Silent,
-            "/S /DIR=\"{folder}\"",
+            "",
         );
         let setup_bytes = b"MZ-fake-setup-1.1.0".to_vec();
         let platform =
@@ -2788,7 +2824,10 @@ mod tests {
         assert_eq!(calls[0].setup_bytes, setup_bytes);
         assert_eq!(
             calls[0].args,
-            format!("/S /DIR=\"{}\"", dir.path().display())
+            format!(
+                "/VERYSILENT /SUPPRESSMSGBOXES /NORESTART /DIR=\"{}\"",
+                dir.path().display()
+            )
         );
         assert_eq!(calls[0].timeout, Some(Duration::from_secs(30)));
         drop(calls);
@@ -2835,7 +2874,7 @@ mod tests {
     }
 
     #[test]
-    fn installer_interactive_update_uses_no_args_and_no_timeout() {
+    fn installer_interactive_update_passes_the_folder_without_timeout() {
         let dir = TempDir::new().unwrap();
         let app_dir = TempDir::new().unwrap();
         seed_root(dir.path(), "1.0.0");
@@ -2843,7 +2882,7 @@ mod tests {
             dir.path(),
             app_dir.path(),
             InstallerMode::Interactive,
-            "/S /SHOULD_BE_IGNORED",
+            "",
         );
         let platform =
             FakePlatform::new(vec![]).with_installer(dir.path(), 0, false, Some("1.1.0"));
@@ -2859,7 +2898,7 @@ mod tests {
 
         let calls = platform.installer_calls.borrow();
         assert_eq!(calls.len(), 1);
-        assert_eq!(calls[0].args, "");
+        assert_eq!(calls[0].args, format!("/DIR=\"{}\"", dir.path().display()));
         assert_eq!(calls[0].timeout, None);
     }
 
@@ -2872,7 +2911,7 @@ mod tests {
             dir.path(),
             app_dir.path(),
             InstallerMode::Silent,
-            "/S",
+            "",
         );
         let platform = FakePlatform::new(vec![]).with_installer(dir.path(), 5, false, None);
         let mut events = Vec::new();
@@ -2906,7 +2945,7 @@ mod tests {
             dir.path(),
             app_dir.path(),
             InstallerMode::Silent,
-            "/S",
+            "",
         );
         let platform =
             FakePlatform::new(vec![]).with_installer(dir.path(), 3010, false, Some("1.1.0"));
@@ -2943,7 +2982,7 @@ mod tests {
             dir.path(),
             app_dir.path(),
             InstallerMode::Silent,
-            "/S",
+            "",
         );
         let platform = FakePlatform::new(vec![]).with_installer(dir.path(), 0, false, None);
         let mut events = Vec::new();
@@ -2981,7 +3020,7 @@ mod tests {
             dir.path(),
             app_dir.path(),
             InstallerMode::Silent,
-            "/S",
+            "",
         );
         let platform = FakePlatform::new(vec![]).with_installer(dir.path(), 0, true, None);
         let mut events = Vec::new();
@@ -3000,5 +3039,109 @@ mod tests {
             err.user_message
         );
         assert_eq!(AppState::load(app_dir.path()).unwrap().installed_tag, None);
+    }
+
+    #[test]
+    fn installer_auto_detection_uses_the_inno_preset() {
+        let dir = TempDir::new().unwrap();
+        let app_dir = TempDir::new().unwrap();
+        seed_root(dir.path(), "1.0.0");
+        let mut config =
+            make_installer_config(dir.path(), app_dir.path(), InstallerMode::Silent, "");
+        config.profile.install.installer.kind = InstallerKind::Auto;
+        let platform =
+            FakePlatform::new(vec![]).with_installer(dir.path(), 0, false, Some("1.1.0"));
+        let mut events = Vec::new();
+
+        run_installer_update(
+            &config,
+            &platform,
+            b"MZ-fake Inno Setup Setup Data (6.5.0)".to_vec(),
+            &mut events,
+        )
+        .unwrap();
+
+        let calls = platform.installer_calls.borrow();
+        assert_eq!(calls.len(), 1);
+        assert_eq!(
+            calls[0].args,
+            format!(
+                "/VERYSILENT /SUPPRESSMSGBOXES /NORESTART /DIR=\"{}\"",
+                dir.path().display()
+            )
+        );
+    }
+
+    #[test]
+    fn installer_unknown_type_fails_before_running() {
+        let dir = TempDir::new().unwrap();
+        let app_dir = TempDir::new().unwrap();
+        seed_root(dir.path(), "1.0.0");
+        let mut config =
+            make_installer_config(dir.path(), app_dir.path(), InstallerMode::Silent, "");
+        config.profile.install.installer.kind = InstallerKind::Auto;
+        let platform =
+            FakePlatform::new(vec![]).with_installer(dir.path(), 0, false, Some("1.1.0"));
+        let mut events = Vec::new();
+
+        let err = run_installer_update(
+            &config,
+            &platform,
+            b"MZ-custom bootstrapper".to_vec(),
+            &mut events,
+        )
+        .unwrap_err();
+
+        assert!(
+            err.user_message.contains("Could not detect the installer type"),
+            "{}",
+            err.user_message
+        );
+        assert!(platform.installer_calls.borrow().is_empty());
+        assert_eq!(AppState::load(app_dir.path()).unwrap().installed_tag, None);
+        assert!(events.iter().any(|e| matches!(
+            e,
+            UiEvent::StepFailed {
+                step: StepId::RunInstaller,
+                ..
+            }
+        )));
+    }
+
+    #[test]
+    fn installer_arguments_override_must_include_the_folder_placeholder() {
+        let dir = TempDir::new().unwrap();
+        let app_dir = TempDir::new().unwrap();
+        seed_root(dir.path(), "1.0.0");
+        let bad = make_installer_config(dir.path(), app_dir.path(), InstallerMode::Silent, "/S");
+        let platform =
+            FakePlatform::new(vec![]).with_installer(dir.path(), 0, false, Some("1.1.0"));
+        let mut events = Vec::new();
+        let err = run_installer_update(&bad, &platform, b"MZ-setup".to_vec(), &mut events)
+            .unwrap_err();
+        assert!(
+            err.user_message.contains("must include {folder}"),
+            "{}",
+            err.user_message
+        );
+        assert!(platform.installer_calls.borrow().is_empty());
+
+        let custom = make_installer_config(
+            dir.path(),
+            app_dir.path(),
+            InstallerMode::Silent,
+            "/CUSTOM /TARGET=\"{folder}\"",
+        );
+        *platform.installer_script.borrow_mut() = Some(FakeInstallerScript {
+            exit_code: 0,
+            timed_out: false,
+            new_version: Some("1.1.0".to_string()),
+        });
+        run_installer_update(&custom, &platform, b"MZ-setup".to_vec(), &mut events).unwrap();
+        let calls = platform.installer_calls.borrow();
+        assert_eq!(
+            calls[0].args,
+            format!("/CUSTOM /TARGET=\"{}\"", dir.path().display())
+        );
     }
 }

@@ -74,8 +74,8 @@ For apps already installed by a downloaded `.exe` package:
 
 1. Choose the app's existing installation folder and its main `.exe`.
 2. Look up the repository and pick the installer package, then choose **Installer - run the downloaded .exe**.
-3. Pick **Interactive** to show the installer window, or **Silent** and enter the installer's own arguments. `{folder}` is replaced with the app folder; add quotes yourself if the installer needs them (for example `/DIR="{folder}"`).
-4. Add the app. Updates verify the package, back up the folder, run the installer, and check the installed executable's version before marking the update as done.
+3. Leave **Installer type** on **Detect automatically** (Inno Setup or NSIS) and **Silent** selected. The arguments preview shows the exact built-in command, always including the app folder. Choose **Interactive** to show the installer wizard instead; the folder is still passed when the installer supports it. **Custom arguments** are only needed for other installers and must include `{folder}`.
+4. Add the app. Updates verify the package, back up the folder, run the installer, and check the installed executable's version before marking the update as done. If the installer type cannot be detected, the update stops before running the installer instead of installing to an unknown location.
 
 Backups cover only the files inside the app folder; changes the installer makes elsewhere (registry, services, AppData, other folders) cannot be rolled back. Data listed under `preserve` is left alone and is not included in backups. `.msi` packages are not supported.
 
