@@ -51,6 +51,8 @@ pub struct ReleaseInfo {
     pub download_url: String,
     pub sha256_digest: Option<String>,
     pub checked_at: String,
+    #[serde(default)]
+    pub notes: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]

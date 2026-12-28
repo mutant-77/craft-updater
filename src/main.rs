@@ -20,6 +20,7 @@ enum PreviewState {
     NoApps,
     Apps,
     Form,
+    Notes,
     Warning,
     Remove,
 }
@@ -42,6 +43,7 @@ impl PreviewState {
                     "noapps" => Self::NoApps,
                     "apps" => Self::Apps,
                     "form" => Self::Form,
+                    "notes" => Self::Notes,
                     "warning" => Self::Warning,
                     "remove" => Self::Remove,
                     _ => Self::Available,
@@ -206,6 +208,7 @@ fn apply_preview(ui: &MainWindow, state: PreviewState) {
         PreviewState::Available
         | PreviewState::Apps
         | PreviewState::Form
+        | PreviewState::Notes
         | PreviewState::Warning
         | PreviewState::Remove => {
             ui.set_active_tab(AppTab::Update);
@@ -223,6 +226,15 @@ fn apply_preview(ui: &MainWindow, state: PreviewState) {
             ui.set_primary_enabled(true);
             match state {
                 PreviewState::Form => fill_form(ui, &["data"]),
+                PreviewState::Notes => {
+                    ui.set_release_notes_available(true);
+                    ui.set_show_release_notes(true);
+                    ui.set_release_notes_heading("What's new in v1.5.0".into());
+                    ui.set_release_notes_text(
+                        "• Faster startup on Windows 11\n• Fixed tray menu not opening after resume\n• New compact update summary\n\nFull changelog: https://github.com/owner/demo/releases/tag/v1.5.0"
+                            .into(),
+                    );
+                }
                 PreviewState::Warning => fill_form(ui, &["data", "config.json"]),
                 PreviewState::Remove => {
                     // El cambio de `app-id` cierra la confirmación: se procesa antes de abrirla.
@@ -472,6 +484,8 @@ fn wire_preview_callbacks(ui: &MainWindow) {
     ui.on_edit_app(|| eprintln!("[preview] edit-app"));
     ui.on_export_app(|| eprintln!("[preview] export-app"));
     ui.on_remove_app(|| eprintln!("[preview] remove-app"));
+    ui.on_toggle_release_notes(|| eprintln!("[preview] toggle-release-notes"));
+    ui.on_close_release_notes(|| eprintln!("[preview] close-release-notes"));
     let form = ui.global::<FormBridge>();
     form.on_cancel(|| eprintln!("[preview] form-cancel"));
     form.on_back(|| eprintln!("[preview] form-back"));

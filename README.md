@@ -71,6 +71,7 @@ If the app later creates settings next to its `.exe`, check them in `⋯` → **
 <img src="assets/readme/up-to-date.png" width="836" alt="An app that is up to date, with its data protected and a version to roll back to">
 
 - Every update shows each step, and warns you if the app is still running.
+- When an update is available, click the `vX available` pill to read that release's notes; click it again or use **Back to summary** to return.
 - Backups are stored in the app's own folder, in `.craft-updater-backups`. The last 5 are kept by default.
 - In **Saved backups** you can restore, pin, or delete any version. Pinned backups are never removed automatically.
 - Restoring checks the backup and saves the current version first.

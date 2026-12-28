@@ -3,6 +3,10 @@ import { Theme, PillKind } from "../theme.slint";
 export component StatusPill inherits Rectangle {
     in property <PillKind> kind: PillKind.info;
     in property <string> text;
+    in property <bool> interactive: false;
+    callback clicked();
+
+    property <bool> is-hovered: pill-touch.has-hover && root.interactive;
 
     property <color> fg: {
         if (root.kind == PillKind.ok) {
@@ -17,6 +21,8 @@ export component StatusPill inherits Rectangle {
     };
 
     border-radius: 99px;
+    border-width: root.is-hovered ? 1px : 0px;
+    border-color: root.fg;
     background: {
         if (root.kind == PillKind.ok) {
             Theme.ok-soft
@@ -52,6 +58,16 @@ export component StatusPill inherits Rectangle {
             font-weight: 600;
             color: root.fg;
             vertical-alignment: center;
+        }
+    }
+
+    pill-touch := TouchArea {
+        enabled: root.interactive;
+        mouse-cursor: root.interactive ? pointer : default;
+        clicked => {
+            if (root.interactive) {
+                root.clicked();
+            }
         }
     }
 }

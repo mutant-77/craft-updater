@@ -20,6 +20,7 @@ import { AppForm, AppFormMode, FormCheckItem, FormBridge } from "components/app_
 import { LeftRail } from "components/left_rail.slint";
 import { StatusPill } from "components/status_pill.slint";
 import { UpdateSummary } from "components/update_summary.slint";
+import { ReleaseNotes } from "components/release_notes.slint";
 import { StepList } from "components/step_list.slint";
 import { BackupList } from "components/backup_list.slint";
 
@@ -139,6 +140,10 @@ export component MainWindow inherits Window {
     in property <AppViewMode> view-mode: AppViewMode.summary;
     in property <PillKind> pill-kind: PillKind.info;
     in property <string> pill-text: "Checking…";
+    in property <bool> release-notes-available: false;
+    in-out property <bool> show-release-notes: false;
+    in property <string> release-notes-heading: "";
+    in property <string> release-notes-text: "";
 
     // Contenido pestaña Actualización
     in property <ReleaseSummaryData> release-summary;
@@ -173,6 +178,8 @@ export component MainWindow inherits Window {
     callback edit-app();
     callback export-app();
     callback remove-app();
+    callback toggle-release-notes();
+    callback close-release-notes();
 
     changed active-tab => {
         if (root.active-tab != AppTab.backups) {
@@ -280,6 +287,10 @@ export component MainWindow inherits Window {
                 StatusPill {
                     kind: root.pill-kind;
                     text: root.pill-text;
+                    interactive: root.release-notes-available;
+                    clicked => {
+                        root.toggle-release-notes();
+                    }
                 }
             }
 
@@ -319,8 +330,16 @@ export component MainWindow inherits Window {
                         padding-right: 16px;
                         alignment: start;
 
-                        if root.view-mode == AppViewMode.summary : UpdateSummary {
+                        if root.view-mode == AppViewMode.summary && !root.show-release-notes : UpdateSummary {
                             summary: root.release-summary;
+                        }
+
+                        if root.view-mode == AppViewMode.summary && root.show-release-notes : ReleaseNotes {
+                            heading: root.release-notes-heading;
+                            notes: root.release-notes-text;
+                            close-notes => {
+                                root.close-release-notes();
+                            }
                         }
 
                         if root.view-mode == AppViewMode.steps : StepList {
