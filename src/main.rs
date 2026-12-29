@@ -165,7 +165,7 @@ fn fill_installer_form(ui: &MainWindow) {
     form.set_installer_silent(true);
     form.set_installer_args("".into());
     form.set_installer_preview(
-        "Detected when updating:\nInno Setup: /VERYSILENT /SUPPRESSMSGBOXES /NORESTART /DIR=\"C:\\Apps\\Demo\"\nNSIS: /S /D=C:\\Apps\\Demo"
+        "Detected when updating:\nInno Setup: /VERYSILENT /SUPPRESSMSGBOXES /NORESTART /DIR=\"C:\\Apps\\Demo\" /MERGETASKS=\"!desktopicon\"\nNSIS: /S /D=C:\\Apps\\Demo"
             .into(),
     );
     form.set_installer_suggested(false);

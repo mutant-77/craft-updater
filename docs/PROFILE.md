@@ -106,7 +106,7 @@ Built-in presets always pass the installation folder:
 
 | `type` | `interactive` | `silent` |
 |---|---|---|
-| `inno` | `/DIR="{folder}"` | `/VERYSILENT /SUPPRESSMSGBOXES /NORESTART /DIR="{folder}"` |
+| `inno` | `/DIR="{folder}"` | `/VERYSILENT /SUPPRESSMSGBOXES /NORESTART /DIR="{folder}" /MERGETASKS="!desktopicon"` |
 | `nsis` | `/D={folder}` | `/S /D={folder}` |
 
 When `type` is `"auto"`, the downloaded setup is inspected for Inno Setup or NSIS signatures and the matching preset is used. If the type cannot be detected and `args` is empty, the update stops before running the installer and asks you to pick `inno`, `nsis`, or `custom` with `{folder}` in Edit.

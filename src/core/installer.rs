@@ -78,7 +78,9 @@ pub fn preset_args(flavor: InstallerFlavor, silent: bool, folder: &Path) -> Stri
     let folder = folder.display();
     match (flavor, silent) {
         (InstallerFlavor::Inno, true) => {
-            format!("/VERYSILENT /SUPPRESSMSGBOXES /NORESTART /DIR=\"{folder}\"")
+            format!(
+                "/VERYSILENT /SUPPRESSMSGBOXES /NORESTART /DIR=\"{folder}\" /MERGETASKS=\"!desktopicon\""
+            )
         }
         (InstallerFlavor::Inno, false) => format!("/DIR=\"{folder}\""),
         (InstallerFlavor::Nsis, true) => format!("/S /D={folder}"),
@@ -269,7 +271,7 @@ mod tests {
         let folder = Path::new(r"C:\Apps\Demo");
         assert_eq!(
             preset_args(InstallerFlavor::Inno, true, folder),
-            r#"/VERYSILENT /SUPPRESSMSGBOXES /NORESTART /DIR="C:\Apps\Demo""#
+            r#"/VERYSILENT /SUPPRESSMSGBOXES /NORESTART /DIR="C:\Apps\Demo" /MERGETASKS="!desktopicon""#
         );
         assert_eq!(
             preset_args(InstallerFlavor::Inno, false, folder),
