@@ -75,17 +75,31 @@ impl Drop for TempGuard {
 fn installed_version(config: &AppConfig, platform: &dyn PlatformOps) -> Version {
     match config.profile.version.source {
         VersionSource::Exe => match &config.profile.version.exe {
-            Some(exe) => platform.read_exe_version(&config.root.join(exe)),
+            Some(exe) => {
+                let path = config.root.join(exe);
+                let exe_version = platform.read_exe_version(&path);
+                // Some executables ship without a PE version resource (for example Tauri/Slint apps).
+                // Fall back to the tag recorded by the last successful update when the file exists.
+                if exe_version.is_zero() && path.exists() {
+                    installed_tag_version(config)
+                } else {
+                    exe_version
+                }
+            }
             None => Version::ZERO,
         },
-        VersionSource::Tag => AppState::load(&config.app_dir)
-            .ok()
-            .and_then(|state| state.installed_tag)
-            .map(|tag| {
-                Version::parse_or_zero(strip_tag_prefix(&tag, &config.profile.source.tag_prefix))
-            })
-            .unwrap_or(Version::ZERO),
+        VersionSource::Tag => installed_tag_version(config),
     }
+}
+
+fn installed_tag_version(config: &AppConfig) -> Version {
+    AppState::load(&config.app_dir)
+        .ok()
+        .and_then(|state| state.installed_tag)
+        .map(|tag| {
+            Version::parse_or_zero(strip_tag_prefix(&tag, &config.profile.source.tag_prefix))
+        })
+        .unwrap_or(Version::ZERO)
 }
 
 fn save_installed_tag(
@@ -1773,6 +1787,52 @@ mod tests {
 
         fs::write(app_dir.path().join("state.json"), b"{corrupt").unwrap();
         assert!(run_check(&config, &source, &platform, &mut |_| {}).is_ok());
+    }
+
+    #[test]
+    fn exe_without_version_resource_falls_back_to_installed_tag() {
+        let dir = TempDir::new().unwrap();
+        let app_dir = TempDir::new().unwrap();
+        fs::write(dir.path().join("VectorCraft.exe"), b"exe-without-version-info").unwrap();
+        let config = make_config(dir.path(), app_dir.path());
+        AppState {
+            install_dir: dir.path().to_path_buf(),
+            installed_tag: Some("v0.2.1".to_string()),
+            last_check: None,
+        }
+        .save(app_dir.path())
+        .unwrap();
+
+        let release = ReleaseInfo {
+            version: "0.2.1".to_string(),
+            tag_name: "v0.2.1".to_string(),
+            asset_name: "vectorcraft-0.2.1-windows-x64-portable.zip".to_string(),
+            asset_size_bytes: 0,
+            download_url: "https://example.invalid/pkg.zip".to_string(),
+            sha256_digest: None,
+            checked_at: "2026-12-16T00:00:00Z".to_string(),
+        };
+        let source = FakeReleaseSource {
+            release,
+            zip_bytes: vec![],
+            fetch_calls: Cell::new(0),
+            cancel_on_download: false,
+        };
+        let platform = FakePlatform::new(vec![]);
+        let mut events = Vec::new();
+
+        let (_rel, available) =
+            run_check(&config, &source, &platform, &mut |e| events.push(e)).unwrap();
+
+        assert!(!available);
+        assert!(events.iter().any(|e| matches!(
+            e,
+            UiEvent::CheckCompleted {
+                installed_version,
+                update_available: false,
+                ..
+            } if installed_version == "0.2.1"
+        )));
     }
 
     #[test]
