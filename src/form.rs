@@ -793,6 +793,9 @@ pub fn remove_active() {
         }
         let mut reg = ctx.registry.borrow_mut();
         reg.remove(&id);
+        if let Some(entry) = reg.active_entry_mut() {
+            entry.state.show_release_notes = false;
+        }
         let other_busy = reg.other_busy();
         match reg.active_entry() {
             Some(active) => apply_state_to_ui(ui, active, &ctx.steps_model, other_busy),

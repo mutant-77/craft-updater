@@ -55,6 +55,8 @@ struct GitHubReleaseDto {
     tag_name: String,
     #[serde(default)]
     draft: bool,
+    #[serde(default)]
+    body: Option<String>,
     assets: Vec<GitHubAssetDto>,
 }
 
@@ -157,6 +159,7 @@ impl GitHubClient {
 impl ReleaseSource for GitHubClient {
     fn fetch_latest(&self) -> Result<ReleaseInfo, CoreError> {
         let dto = self.fetch_release_dto()?;
+        let notes = dto.body.clone().unwrap_or_default();
 
         let tag_no_prefix = strip_tag_prefix(&dto.tag_name, &self.source.tag_prefix);
         let expected_asset =
@@ -192,6 +195,7 @@ impl ReleaseSource for GitHubClient {
             download_url: asset.browser_download_url,
             sha256_digest,
             checked_at,
+            notes,
         })
     }
 

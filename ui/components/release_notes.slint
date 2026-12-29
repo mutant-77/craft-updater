@@ -1,0 +1,61 @@
+import { Theme, ActionButton, ButtonVariant } from "../theme.slint";
+
+export component ReleaseNotes inherits VerticalLayout {
+    in property <string> heading;
+    in property <string> notes;
+    callback close-notes();
+
+    padding-top: 6px;
+    padding-bottom: 6px;
+    padding-left: 4px;
+    padding-right: 4px;
+    spacing: 10px;
+    alignment: start;
+
+    HorizontalLayout {
+        spacing: 10px;
+        alignment: space-between;
+
+        Text {
+            text: root.heading;
+            font-family: Theme.font-ui;
+            font-size: 14.5px;
+            font-weight: 600;
+            color: Theme.text;
+            vertical-alignment: center;
+            horizontal-stretch: 1;
+            overflow: elide;
+        }
+
+        ActionButton {
+            text: "Back to summary";
+            icon-commands: "M15 18l-6-6 6-6";
+            variant: ButtonVariant.ghost;
+            compact: true;
+            clicked => {
+                root.close-notes();
+            }
+        }
+    }
+
+    Rectangle {
+        height: 1px;
+        background: Theme.border-subtle;
+    }
+
+    if root.notes != "" : Text {
+        text: root.notes;
+        font-family: Theme.font-ui;
+        font-size: 12.5px;
+        color: Theme.text;
+        wrap: word-wrap;
+    }
+
+    if root.notes == "" : Text {
+        text: "No release notes were published for this version.";
+        font-family: Theme.font-ui;
+        font-size: 12.5px;
+        color: Theme.text-muted;
+        wrap: word-wrap;
+    }
+}

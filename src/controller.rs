@@ -16,6 +16,7 @@ use craft_updater::core::events::{
     ReleaseInfo, StepId, StepStatus, UiEvent,
 };
 use craft_updater::core::github::GitHubClient;
+use craft_updater::core::notes::format_release_notes;
 use craft_updater::core::pipeline;
 use craft_updater::core::store::BackupStore;
 use craft_updater::core::version::Version;
@@ -147,6 +148,7 @@ pub struct ControllerState {
     pub steps: Vec<StepEntry>,
     pub processes: Vec<ProcessInfo>,
     pub backups: BackupsState,
+    pub show_release_notes: bool,
 }
 
 impl ControllerState {
@@ -174,6 +176,7 @@ impl ControllerState {
                 total_size_bytes: 0,
                 max_unpinned: 5,
             },
+            show_release_notes: false,
         }
     }
 
@@ -189,6 +192,14 @@ impl ControllerState {
     }
 
     pub fn apply_event(&mut self, event: UiEvent) {
+        if matches!(
+            &event,
+            UiEvent::OperationStarted { .. }
+                | UiEvent::OperationFinished { .. }
+                | UiEvent::OperationCancelled { .. }
+        ) {
+            self.show_release_notes = false;
+        }
         match event {
             UiEvent::LocalStateLoaded {
                 installed_version,
@@ -456,6 +467,7 @@ impl ControllerState {
     }
 
     pub fn apply_synthetic_error(&mut self, error: CoreError, switch_to_update_tab: bool) {
+        self.show_release_notes = false;
         self.busy = false;
         self.close_warn_active = false;
         self.processes.clear();
@@ -482,6 +494,7 @@ impl ControllerState {
 
     pub fn apply_startup_error(&mut self, error: CoreError) {
         self.fatal_startup_error = true;
+        self.show_release_notes = false;
         self.busy = false;
         self.active_operation = None;
         self.active_tab = AppTab::Update;
@@ -819,6 +832,28 @@ pub(crate) fn apply_state_to_ui(
     ui.set_pill_kind(pill_kind);
     ui.set_pill_text(SharedString::from(pill_text));
 
+    let notes_available =
+        state.phase == AppPhase::Available && state.cached_release.is_some();
+    let notes_visible = notes_available
+        && state.show_release_notes
+        && state.view_mode == AppViewMode::Summary;
+    ui.set_release_notes_available(notes_available);
+    ui.set_show_release_notes(notes_visible);
+    if let Some(rel) = state.cached_release.as_ref() {
+        ui.set_release_notes_heading(SharedString::from(format!(
+            "What's new in v{}",
+            rel.version
+        )));
+        ui.set_release_notes_text(SharedString::from(if notes_available {
+            format_release_notes(&rel.notes)
+        } else {
+            String::new()
+        }));
+    } else {
+        ui.set_release_notes_heading(SharedString::default());
+        ui.set_release_notes_text(SharedString::default());
+    }
+
     ui.set_release_summary(build_release_summary(state));
     sync_steps_model(steps_model, &state.steps);
 
@@ -908,6 +943,10 @@ pub(crate) fn apply_empty_apps_to_ui(ui: &MainWindow) {
     ui.set_secondary_enabled(false);
     ui.set_primary_text(SharedString::from("Check again"));
     ui.set_primary_enabled(false);
+    ui.set_release_notes_available(false);
+    ui.set_show_release_notes(false);
+    ui.set_release_notes_heading(SharedString::default());
+    ui.set_release_notes_text(SharedString::default());
 }
 
 fn sync_steps_model(model: &VecModel<StepItemData>, steps: &[StepEntry]) {
@@ -1028,7 +1067,7 @@ impl Registry {
         self.apps.get(self.active)
     }
 
-    fn active_entry_mut(&mut self) -> Option<&mut AppEntry> {
+    pub(crate) fn active_entry_mut(&mut self) -> Option<&mut AppEntry> {
         self.apps.get_mut(self.active)
     }
 
@@ -1421,6 +1460,60 @@ fn dispatch_active_command(
     let _ = cmd_tx.send(cmd);
 }
 
+fn toggle_release_notes() {
+    UI_CTX.with(|cell| {
+        let borrow = cell.borrow();
+        let Some(ctx) = borrow.as_ref() else {
+            return;
+        };
+        let Some(ui) = ctx.ui_weak.upgrade() else {
+            return;
+        };
+        let steps_model = Rc::clone(&ctx.steps_model);
+        let mut reg = ctx.registry.borrow_mut();
+        let Some(entry) = reg.active_entry_mut() else {
+            return;
+        };
+        let can_toggle =
+            entry.state.phase == AppPhase::Available && entry.state.cached_release.is_some();
+        if !can_toggle {
+            return;
+        }
+        let opening = !(ui.get_active_tab() == AppTab::Update
+            && entry.state.show_release_notes);
+        if opening {
+            entry.state.active_tab = AppTab::Update;
+        }
+        entry.state.show_release_notes = opening;
+        let other_busy = reg.other_busy();
+        if let Some(active) = reg.active_entry() {
+            apply_state_to_ui(&ui, active, &steps_model, other_busy);
+        }
+    });
+}
+
+fn close_release_notes() {
+    UI_CTX.with(|cell| {
+        let borrow = cell.borrow();
+        let Some(ctx) = borrow.as_ref() else {
+            return;
+        };
+        let Some(ui) = ctx.ui_weak.upgrade() else {
+            return;
+        };
+        let steps_model = Rc::clone(&ctx.steps_model);
+        let mut reg = ctx.registry.borrow_mut();
+        let Some(entry) = reg.active_entry_mut() else {
+            return;
+        };
+        entry.state.show_release_notes = false;
+        let other_busy = reg.other_busy();
+        if let Some(active) = reg.active_entry() {
+            apply_state_to_ui(&ui, active, &steps_model, other_busy);
+        }
+    });
+}
+
 pub fn start(
     ui: &MainWindow,
     globals: Globals,
@@ -1645,6 +1738,9 @@ pub fn start(
             }
             form::close();
             ui.set_manage_error(SharedString::default());
+            if let Some(entry) = reg.active_entry_mut() {
+                entry.state.show_release_notes = false;
+            }
             let other_busy = reg.other_busy();
             if let Some(active) = reg.active_entry() {
                 apply_state_to_ui(&ui, active, &steps_model, other_busy);
@@ -1659,6 +1755,10 @@ pub fn start(
     ui.on_edit_app(form::open_edit);
     ui.on_export_app(form::export_active);
     ui.on_remove_app(form::remove_active);
+
+    // 11. Release notes toggle
+    ui.on_toggle_release_notes(toggle_release_notes);
+    ui.on_close_release_notes(close_release_notes);
 
     // Protección de cierre de ventana
     {
@@ -1754,6 +1854,7 @@ mod tests {
             download_url: "https://example.com/vc.zip".to_string(),
             sha256_digest: Some("abc123".to_string()),
             checked_at: "2026-12-13T10:00:00Z".to_string(),
+            notes: String::new(),
         }
     }
 
