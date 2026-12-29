@@ -1,0 +1,183 @@
+import { Theme, ActionButton, ButtonVariant } from "../theme.slint";
+
+export component TokenDialog inherits Rectangle {
+    in-out property <string> input: "";
+    in property <bool> saved: false;
+    in property <bool> env-override: false;
+    in property <string> error-text: "";
+    callback save(string);
+    callback clear-token();
+    callback close();
+
+    width: 100%;
+    height: 100%;
+    background: #00000099;
+
+    // Bloquea la interacción con la ventana de detrás.
+    TouchArea {
+        width: 100%;
+        height: 100%;
+    }
+
+    VerticalLayout {
+        x: 0;
+        y: 0;
+        width: 100%;
+        height: 100%;
+        alignment: center;
+
+        HorizontalLayout {
+            width: 100%;
+            alignment: center;
+
+            Rectangle {
+                width: 460px;
+                background: Theme.card-bg;
+                border-width: 1px;
+                border-color: Theme.border;
+                border-radius: 10px;
+
+                VerticalLayout {
+                    padding: 18px;
+                    spacing: 12px;
+
+                    HorizontalLayout {
+                        alignment: space-between;
+
+                        Text {
+                            text: "GitHub token";
+                            font-family: Theme.font-ui;
+                            font-size: 16px;
+                            font-weight: 600;
+                            color: Theme.text;
+                            vertical-alignment: center;
+                        }
+
+                        ActionButton {
+                            text: "Close";
+                            variant: ButtonVariant.ghost;
+                            compact: true;
+                            clicked => {
+                                root.close();
+                            }
+                        }
+                    }
+
+                    Text {
+                        text: "Used when checking releases and looking up repositories. It is saved only on this computer, in craft-updater.toml next to the executable.";
+                        font-family: Theme.font-ui;
+                        font-size: 12px;
+                        color: Theme.text-muted;
+                        wrap: word-wrap;
+                    }
+
+                    HorizontalLayout {
+                        spacing: 6px;
+
+                        Rectangle {
+                            width: 8px;
+                            height: 8px;
+                            border-radius: 4px;
+                            y: (parent.height - self.height) / 2;
+                            background: root.saved ? Theme.ok : Theme.text-dim;
+                        }
+
+                        Text {
+                            text: root.saved ? "A token is saved locally." : "No token saved yet.";
+                            font-family: Theme.font-ui;
+                            font-size: 12px;
+                            color: root.saved ? Theme.text : Theme.text-muted;
+                            vertical-alignment: center;
+                        }
+                    }
+
+                    Rectangle {
+                        height: 34px;
+                        border-radius: Theme.radius-btn;
+                        border-width: 1px;
+                        border-color: token-input.has-focus ? Theme.accent : Theme.border;
+                        background: Theme.card-inner;
+
+                        if root.input == "" : Text {
+                            x: 10px;
+                            width: parent.width - 20px;
+                            height: parent.height;
+                            text: root.saved ? "Paste a new token to replace the saved one" : "Paste your GitHub token (ghp_… or github_pat_…)";
+                            font-family: Theme.font-ui;
+                            font-size: 12px;
+                            color: Theme.text-dim;
+                            vertical-alignment: center;
+                            overflow: elide;
+                        }
+
+                        token-input := TextInput {
+                            x: 10px;
+                            width: parent.width - 20px;
+                            height: parent.height;
+                            text <=> root.input;
+                            single-line: true;
+                            input-type: InputType.password;
+                            font-family: Theme.font-mono;
+                            font-size: 12px;
+                            color: Theme.text;
+                            selection-background-color: Theme.accent-soft;
+                            vertical-alignment: center;
+                        }
+                    }
+
+                    if root.env-override : Text {
+                        text: "The GITHUB_TOKEN environment variable is set and takes precedence over a token saved here.";
+                        font-family: Theme.font-ui;
+                        font-size: 11.5px;
+                        color: Theme.warn;
+                        wrap: word-wrap;
+                    }
+
+                    if root.error-text != "" : Text {
+                        text: root.error-text;
+                        font-family: Theme.font-ui;
+                        font-size: 11.5px;
+                        color: Theme.err;
+                        wrap: word-wrap;
+                    }
+
+                    HorizontalLayout {
+                        spacing: 8px;
+
+                        if root.saved : ActionButton {
+                            text: "Remove saved token";
+                            variant: ButtonVariant.normal;
+                            compact: true;
+                            clicked => {
+                                root.clear-token();
+                            }
+                        }
+
+                        Rectangle {
+                            horizontal-stretch: 1;
+                        }
+
+                        ActionButton {
+                            text: "Cancel";
+                            variant: ButtonVariant.ghost;
+                            compact: true;
+                            clicked => {
+                                root.close();
+                            }
+                        }
+
+                        ActionButton {
+                            text: "Save token";
+                            variant: ButtonVariant.primary;
+                            compact: true;
+                            enabled: root.input != "";
+                            clicked => {
+                                root.save(root.input);
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}

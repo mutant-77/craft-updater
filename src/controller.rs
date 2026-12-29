@@ -10,7 +10,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, mpsc};
 use time::format_description::well_known::Rfc3339;
 use time::{Month, OffsetDateTime, UtcOffset};
-use craft_updater::config::{AppConfig, Globals};
+use craft_updater::config::{AppConfig, Globals, TokenSource};
 use craft_updater::core::events::{
     BackupReason, BackupsState, CoreError, OperationKind, ProcessDecision, ProcessInfo,
     ReleaseInfo, StepId, StepStatus, UiEvent,
@@ -1421,6 +1421,126 @@ fn dispatch_active_command(
     let _ = cmd_tx.send(cmd);
 }
 
+fn token_status(globals: &Globals) -> (bool, &'static str) {
+    match globals.token_source {
+        TokenSource::None => (false, "Not set"),
+        TokenSource::Environment => (true, "From env"),
+        TokenSource::ConfigFile => (true, "Saved"),
+    }
+}
+
+fn apply_token_status_to_ui(ui: &MainWindow, globals: &Globals) {
+    let (configured, status) = token_status(globals);
+    ui.set_token_configured(configured);
+    ui.set_token_status_text(SharedString::from(status));
+}
+
+fn open_token_dialog() {
+    UI_CTX.with(|cell| {
+        let borrow = cell.borrow();
+        let Some(ctx) = borrow.as_ref() else {
+            return;
+        };
+        let Some(ui) = ctx.ui_weak.upgrade() else {
+            return;
+        };
+        ui.set_token_input(SharedString::default());
+        ui.set_token_error(SharedString::default());
+        ui.set_token_env_override(ctx.globals.token_source == TokenSource::Environment);
+        ui.set_token_file_saved(ctx.globals.token_saved_in_file);
+        ui.set_token_dialog_open(true);
+    });
+}
+
+fn close_token_dialog() {
+    UI_CTX.with(|cell| {
+        let borrow = cell.borrow();
+        let Some(ctx) = borrow.as_ref() else {
+            return;
+        };
+        let Some(ui) = ctx.ui_weak.upgrade() else {
+            return;
+        };
+        ui.set_token_dialog_open(false);
+        ui.set_token_input(SharedString::default());
+        ui.set_token_error(SharedString::default());
+    });
+}
+
+fn save_github_token(token: SharedString) {
+    UI_CTX.with(|cell| {
+        let mut borrow = cell.borrow_mut();
+        let Some(ctx) = borrow.as_mut() else {
+            return;
+        };
+        let Some(ui) = ctx.ui_weak.upgrade() else {
+            return;
+        };
+        if let Err(err) = ctx.globals.save_token(Some(token.as_str())) {
+            ui.set_token_error(SharedString::from(err.user_message));
+            return;
+        }
+        ui.set_token_dialog_open(false);
+        ui.set_token_input(SharedString::default());
+        ui.set_token_error(SharedString::default());
+        apply_token_status_to_ui(&ui, &ctx.globals);
+        recheck_apps_with_current_token(ctx, &ui);
+    });
+}
+
+fn clear_github_token() {
+    UI_CTX.with(|cell| {
+        let mut borrow = cell.borrow_mut();
+        let Some(ctx) = borrow.as_mut() else {
+            return;
+        };
+        let Some(ui) = ctx.ui_weak.upgrade() else {
+            return;
+        };
+        if let Err(err) = ctx.globals.save_token(None) {
+            ui.set_token_error(SharedString::from(err.user_message));
+            return;
+        }
+        ui.set_token_dialog_open(false);
+        ui.set_token_input(SharedString::default());
+        ui.set_token_error(SharedString::default());
+        apply_token_status_to_ui(&ui, &ctx.globals);
+        recheck_apps_with_current_token(ctx, &ui);
+    });
+}
+
+/// Propaga el token vigente a todas las apps registradas y repite las comprobaciones ociosas.
+fn recheck_apps_with_current_token(ctx: &UiContext, ui: &MainWindow) {
+    let token = ctx.globals.github_token.clone();
+    let registry = Rc::clone(&ctx.registry);
+    let steps_model = Rc::clone(&ctx.steps_model);
+    let mut commands = Vec::new();
+    {
+        let mut reg = registry.borrow_mut();
+        for entry in reg.apps.iter_mut() {
+            let Some(config) = entry.config.as_mut() else {
+                continue;
+            };
+            config.github_token = token.clone();
+            if entry.state.busy || entry.state.fatal_startup_error {
+                continue;
+            }
+            entry.state.busy = true;
+            commands.push(WorkerCommand::Check {
+                config: config.clone(),
+            });
+        }
+        let other_busy = reg.other_busy();
+        if let Some(active) = reg.active_entry() {
+            apply_state_to_ui(ui, active, &steps_model, other_busy);
+        }
+        sync_app_strip(ui, &reg);
+    }
+    for cmd in commands {
+        let _ = ctx.cmd_tx.send(cmd);
+    }
+}
+
 pub fn start(
     ui: &MainWindow,
     globals: Globals,
@@ -1429,6 +1549,7 @@ pub fn start(
     let registry = Rc::new(RefCell::new(Registry::from_apps(apps)));
     let steps_model = Rc::new(VecModel::<StepItemData>::default());
     ui.set_steps(ModelRc::from(Rc::clone(&steps_model) as Rc<dyn Model<Data = StepItemData>>));
+    apply_token_status_to_ui(ui, &globals);
 
     {
         let reg = registry.borrow();
@@ -1659,6 +1780,12 @@ pub fn start(
     ui.on_edit_app(form::open_edit);
     ui.on_export_app(form::export_active);
     ui.on_remove_app(form::remove_active);
+
+    // 11. GitHub token
+    ui.on_open_token_dialog(open_token_dialog);
+    ui.on_close_token_dialog(close_token_dialog);
+    ui.on_save_token(save_github_token);
+    ui.on_clear_token(clear_github_token);
 
     // Protección de cierre de ventana
     {
