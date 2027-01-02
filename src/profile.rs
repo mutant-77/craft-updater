@@ -42,6 +42,65 @@ pub struct InstallSpec {
     pub exclude_from_package: Vec<String>,
     #[serde(default)]
     pub verify_unchanged: Vec<String>,
+    #[serde(default)]
+    pub method: InstallMethod,
+    #[serde(default)]
+    pub installer: InstallerSpec,
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum InstallMethod {
+    #[default]
+    Portable,
+    Installer,
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum InstallerMode {
+    Interactive,
+    #[default]
+    Silent,
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum InstallerKind {
+    #[default]
+    Auto,
+    Inno,
+    Nsis,
+    Custom,
+}
+
+pub const DEFAULT_INSTALLER_TIMEOUT_SECS: u64 = 900;
+
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+pub struct InstallerSpec {
+    #[serde(default, rename = "type")]
+    pub kind: InstallerKind,
+    #[serde(default)]
+    pub mode: InstallerMode,
+    #[serde(default)]
+    pub args: String,
+    #[serde(default = "default_installer_timeout")]
+    pub timeout_secs: u64,
+}
+
+impl Default for InstallerSpec {
+    fn default() -> Self {
+        Self {
+            kind: InstallerKind::Auto,
+            mode: InstallerMode::Silent,
+            args: String::new(),
+            timeout_secs: DEFAULT_INSTALLER_TIMEOUT_SECS,
+        }
+    }
+}
+
+fn default_installer_timeout() -> u64 {
+    DEFAULT_INSTALLER_TIMEOUT_SECS
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
@@ -142,6 +201,30 @@ impl AppProfile {
             return Err(invalid("missing version.exe"));
         }
 
+        if self.install.method == InstallMethod::Installer {
+            if !asset_lower.ends_with(".exe") {
+                return Err(invalid("install.method \"installer\" requires an .exe asset"));
+            }
+            let args = self.install.installer.args.trim();
+            if self.install.installer.kind == InstallerKind::Custom && args.is_empty() {
+                return Err(invalid(
+                    "install.installer.args is required when type is \"custom\"",
+                ));
+            }
+            if !args.is_empty() && !args.contains("{folder}") {
+                return Err(invalid(
+                    "install.installer.args must include {folder} so the installer targets the app folder",
+                ));
+            }
+            if self.install.installer.timeout_secs == 0
+                || self.install.installer.timeout_secs > 86_400
+            {
+                return Err(invalid(
+                    "install.installer.timeout_secs must be between 1 and 86400",
+                ));
+            }
+        }
+
         for item in &self.install.exclude_from_package {
             validate_rel_path("install.exclude_from_package", item)?;
         }
@@ -230,7 +313,10 @@ pub(crate) fn test_profile() -> AppProfile {
 
 #[cfg(test)]
 mod tests {
-    use super::{AppProfile, VersionSource, test_profile};
+    use super::{
+        AppProfile, DEFAULT_INSTALLER_TIMEOUT_SECS, InstallMethod, InstallerKind, InstallerMode,
+        VersionSource, test_profile,
+    };
     use serde_json::{Value, json};
 
     fn minimal_json() -> Value {
@@ -272,6 +358,13 @@ mod tests {
         let min = AppProfile::from_json(&min_v.to_string()).unwrap();
         assert_eq!(min.backups.keep, 5);
         assert_eq!(min.version.source, VersionSource::Tag);
+        assert_eq!(min.install.method, InstallMethod::Portable);
+        assert_eq!(min.install.installer.kind, InstallerKind::Auto);
+        assert_eq!(min.install.installer.mode, InstallerMode::Silent);
+        assert_eq!(
+            min.install.installer.timeout_secs,
+            DEFAULT_INSTALLER_TIMEOUT_SECS
+        );
         assert!(min.processes.is_empty());
         assert!(min.install.preserve.is_empty());
         assert_eq!(min.source.tag_prefix, "");
@@ -379,6 +472,82 @@ mod tests {
             v["processes"] = json!([bad]);
             assert_invalid(&v, &format!("processes: \"{bad}\" is not a valid name."));
         }
+    }
+
+    #[test]
+    fn installer_profiles_parse_their_installer_settings() {
+        let mut v = minimal_json();
+        v["source"]["asset"] = json!("demo-{version}-setup.exe");
+        v["version"] = json!({ "source": "exe", "exe": "demo.exe" });
+        v["install"] = json!({
+            "method": "installer",
+            "installer": {
+                "type": "nsis",
+                "mode": "silent",
+                "args": "/VERYSILENT /DIR=\"{folder}\"",
+                "timeout_secs": 600
+            }
+        });
+        let profile = AppProfile::from_json(&v.to_string()).unwrap();
+        assert_eq!(profile.install.method, InstallMethod::Installer);
+        assert_eq!(profile.install.installer.kind, InstallerKind::Nsis);
+        assert_eq!(profile.install.installer.mode, InstallerMode::Silent);
+        assert_eq!(profile.install.installer.args, "/VERYSILENT /DIR=\"{folder}\"");
+        assert_eq!(profile.install.installer.timeout_secs, 600);
+    }
+
+    #[test]
+    fn installer_profiles_reject_invalid_settings() {
+        let base = |kind: &str, mode: &str, args: &str, timeout: u64| {
+            let mut v = minimal_json();
+            v["source"]["asset"] = json!("demo-{version}-setup.exe");
+            v["version"] = json!({ "source": "exe", "exe": "demo.exe" });
+            v["install"] = json!({
+                "method": "installer",
+                "installer": { "type": kind, "mode": mode, "args": args, "timeout_secs": timeout }
+            });
+            v
+        };
+
+        let auto_silent = base("auto", "silent", "", 900);
+        let parsed = AppProfile::from_json(&auto_silent.to_string()).unwrap();
+        assert_eq!(parsed.install.installer.kind, InstallerKind::Auto);
+        assert_eq!(parsed.install.installer.mode, InstallerMode::Silent);
+
+        assert_invalid(
+            &base("auto", "silent", "/S", 900),
+            "Invalid profile: install.installer.args must include {folder} so the installer targets the app folder.",
+        );
+        assert_invalid(
+            &base("custom", "silent", "   ", 900),
+            "Invalid profile: install.installer.args is required when type is \"custom\".",
+        );
+        let custom_ok = base("custom", "silent", "/S /D={folder}", 900);
+        let parsed = AppProfile::from_json(&custom_ok.to_string()).unwrap();
+        assert_eq!(parsed.install.installer.kind, InstallerKind::Custom);
+
+        assert_invalid(
+            &base("auto", "silent", "", 0),
+            "Invalid profile: install.installer.timeout_secs must be between 1 and 86400.",
+        );
+        assert_invalid(
+            &base("auto", "silent", "", 86_401),
+            "Invalid profile: install.installer.timeout_secs must be between 1 and 86400.",
+        );
+
+        let mut zip = minimal_json();
+        zip["install"] = json!({ "method": "installer" });
+        assert_invalid(
+            &zip,
+            "Invalid profile: install.method \"installer\" requires an .exe asset.",
+        );
+
+        let mut exe_without_exe_version = base("auto", "silent", "", 900);
+        exe_without_exe_version["version"] = json!({ "source": "tag" });
+        assert_invalid(
+            &exe_without_exe_version,
+            "Invalid profile: .exe asset requires version.exe.",
+        );
     }
 
     #[test]

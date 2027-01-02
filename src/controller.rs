@@ -20,7 +20,7 @@ use craft_updater::core::pipeline;
 use craft_updater::core::store::BackupStore;
 use craft_updater::core::version::Version;
 use craft_updater::platform::windows::WindowsPlatform;
-use craft_updater::profile::AppProfile;
+use craft_updater::profile::{AppProfile, InstallMethod};
 
 const MONTHS: [&str; 12] = [
     "Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec",
@@ -109,6 +109,7 @@ pub struct AppLabels {
     pub repo: String,
     pub preserve: Vec<String>,
     pub verify_unchanged: Vec<String>,
+    pub installer: bool,
 }
 
 impl AppLabels {
@@ -118,6 +119,7 @@ impl AppLabels {
             repo: profile.source.repo.clone(),
             preserve: profile.install.preserve.clone(),
             verify_unchanged: profile.install.verify_unchanged.clone(),
+            installer: profile.install.method == InstallMethod::Installer,
         }
     }
 }
@@ -217,19 +219,31 @@ impl ControllerState {
                         self.active_tab = AppTab::Update;
                         self.view_mode = AppViewMode::Steps;
                         self.phase = AppPhase::RunningCancelable;
-                        self.steps = vec![
+                        let mut steps = vec![
                             StepEntry::pending(StepId::Check, "Checking target version"),
                             StepEntry::pending(StepId::Download, "Downloading official package"),
                             StepEntry::pending(
                                 StepId::VerifyAndExtract,
-                                "Verifying integrity and extracting",
+                                if self.labels.installer {
+                                    "Verifying integrity"
+                                } else {
+                                    "Verifying integrity and extracting"
+                                },
                             ),
                             StepEntry::pending(StepId::CreateBackup, "Creating pre-update backup"),
-                            StepEntry::pending(
+                        ];
+                        if self.labels.installer {
+                            steps.push(StepEntry::pending(
+                                StepId::RunInstaller,
+                                "Running the installer and verifying the version",
+                            ));
+                        } else {
+                            steps.push(StepEntry::pending(
                                 StepId::InstallAndVerify,
                                 "Installing and verifying files",
-                            ),
-                        ];
+                            ));
+                        }
+                        self.steps = steps;
                     }
                     OperationKind::RestoreLatest | OperationKind::RestoreById(_) => {
                         self.active_tab = AppTab::Update;
@@ -595,6 +609,7 @@ fn default_step_title(step: StepId) -> &'static str {
         StepId::CheckProcesses => "Checking running processes",
         StepId::CreateBackup => "Creating pre-update backup",
         StepId::InstallAndVerify => "Installing and verifying files",
+        StepId::RunInstaller => "Running the installer and verifying the version",
         StepId::ValidateBackup => "Validating selected backup",
         StepId::RestoreBackup => "Restoring version",
     }
@@ -639,16 +654,34 @@ fn build_release_summary(state: &ControllerState) -> ReleaseSummaryData {
         return ReleaseSummaryData::default();
     };
     let unknown_version = is_unknown_version(&state.installed_version);
-    let backup_sentence =
+    let installer = state.labels.installer;
+    let backup_sentence = if installer {
         if unknown_version {
-            "If the folder already contains files, a compressed backup will be saved automatically before replacing them.".to_string()
+            "If the folder already contains files, a compressed backup will be saved automatically before running the installer.".to_string()
         } else {
             format!(
-                "A compressed backup of v{} will be saved automatically before replacing the binaries.",
+                "A compressed backup of v{} will be saved automatically before running the installer.",
                 state.installed_version
             )
-        };
-    let preserve_sentence = if state.labels.preserve.is_empty() {
+        }
+    } else if unknown_version {
+        "If the folder already contains files, a compressed backup will be saved automatically before replacing them.".to_string()
+    } else {
+        format!(
+            "A compressed backup of v{} will be saved automatically before replacing the binaries.",
+            state.installed_version
+        )
+    };
+    let preserve_sentence = if installer {
+        if state.labels.preserve.is_empty() {
+            "The installer manages its own files; changes outside the app folder cannot be rolled back.".to_string()
+        } else {
+            format!(
+                "The installer manages its own files; {} is not included in the backup, and changes outside the app folder cannot be rolled back.",
+                state.labels.preserve.join(", ")
+            )
+        }
+    } else if state.labels.preserve.is_empty() {
         "The entire folder contents will be replaced.".to_string()
     } else {
         format!("Will not be modified: {}.", state.labels.preserve.join(", "))
@@ -658,7 +691,9 @@ fn build_release_summary(state: &ControllerState) -> ReleaseSummaryData {
     } else {
         "No SHA-256 digest"
     };
-    let verification = if state.labels.verify_unchanged.is_empty() {
+    let verification = if installer {
+        format!("{sha_part} + installed version check")
+    } else if state.labels.verify_unchanged.is_empty() {
         sha_part.to_string()
     } else {
         format!(
@@ -1787,6 +1822,7 @@ mod tests {
             repo: "owner/demo".to_string(),
             preserve: vec!["data".to_string()],
             verify_unchanged: vec!["data/ui.json".to_string()],
+            installer: false,
         }
     }
 
@@ -2150,6 +2186,7 @@ mod tests {
             repo: "acme/my-app".to_string(),
             preserve: Vec::new(),
             verify_unchanged: Vec::new(),
+            installer: false,
         });
         st.installed_version = "1.2.0".to_string();
         st.cached_release = Some(sample_release("1.5.0"));
@@ -2260,5 +2297,52 @@ mod tests {
         assert!(reg.remove("app-a"));
         assert!(reg.apps.is_empty());
         assert!(reg.active_entry().is_none());
+    }
+
+    #[test]
+    fn installer_update_prepopulates_run_installer_instead_of_install_and_verify() {
+        let mut st = ControllerState::new(AppLabels {
+            installer: true,
+            ..sample_labels()
+        });
+        st.apply_event(UiEvent::OperationStarted {
+            operation: OperationKind::Update,
+        });
+
+        let ids: Vec<Option<StepId>> = st.steps.iter().map(|s| s.id).collect();
+        assert_eq!(
+            ids,
+            vec![
+                Some(StepId::Check),
+                Some(StepId::Download),
+                Some(StepId::VerifyAndExtract),
+                Some(StepId::CreateBackup),
+                Some(StepId::RunInstaller),
+            ]
+        );
+        assert_eq!(st.steps[2].title, "Verifying integrity");
+        assert_eq!(
+            default_step_title(StepId::RunInstaller),
+            "Running the installer and verifying the version"
+        );
+    }
+
+    #[test]
+    fn installer_summary_describes_running_the_installer_and_checking_version() {
+        let mut st = ControllerState::new(AppLabels {
+            installer: true,
+            ..sample_labels()
+        });
+        st.installed_version = "1.2.0".to_string();
+        st.cached_release = Some(sample_release("1.5.0"));
+
+        let summary = build_release_summary(&st);
+        assert!(summary.description.contains("before running the installer"));
+        assert!(summary.description.contains("data is not included in the backup"));
+        assert!(!summary.description.contains("replaced"));
+        assert_eq!(
+            summary.verification_value.as_str(),
+            "SHA-256 + installed version check"
+        );
     }
 }

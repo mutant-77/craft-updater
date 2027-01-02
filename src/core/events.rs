@@ -103,6 +103,7 @@ pub enum StepId {
     CheckProcesses,
     CreateBackup,
     InstallAndVerify,
+    RunInstaller,
     ValidateBackup,
     RestoreBackup,
 }

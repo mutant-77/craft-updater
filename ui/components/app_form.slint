@@ -33,6 +33,13 @@ export global FormBridge {
     in property <string> selected-exe: "";
     in property <string> exe-version-text: "";
     in property <bool> exe-required: false;
+    in property <bool> exe-package: false;
+    in property <bool> installer: false;
+    in property <string> installer-kind: "auto";
+    in property <string> installer-args: "";
+    in property <string> installer-preview: "";
+    in property <bool> installer-silent: false;
+    in property <bool> installer-suggested: false;
     in property <string> new-exe: "";
     in property <bool> fixed-name: false;
     in property <[FormCheckItem]> preserve-items: [];
@@ -53,6 +60,11 @@ export global FormBridge {
     callback pick-folder();
     callback select-exe(string);
     callback toggle-preserve(string);
+    callback use-portable();
+    callback use-installer();
+    callback set-installer-kind(string);
+    callback set-installer-silent(bool);
+    callback installer-args-edited(string);
     callback save();
 }
 
@@ -382,12 +394,14 @@ export component AppForm inherits VerticalLayout {
                             alignment: start;
 
                             FormLabel {
-                                text: "Executable (.exe)";
+                                text: FormBridge.installer ? "Installed executable (for version)" : "Executable (.exe)";
                                 vertical-alignment: center;
                             }
 
                             Text {
-                                text: FormBridge.exe-required ? "required: the package is an .exe" : "optional";
+                                text: FormBridge.installer
+                                    ? "required: used to verify the installed version"
+                                    : (FormBridge.exe-required ? "required: the package is an .exe" : "optional");
                                 font-family: Theme.font-ui;
                                 font-size: 11px;
                                 color: FormBridge.exe-required ? Theme.warn : Theme.text-dim;
@@ -422,7 +436,7 @@ export component AppForm inherits VerticalLayout {
                     VerticalLayout {
                         spacing: 5px;
 
-                        FormLabel { text: "Keep when updating: your data and settings, not program files"; }
+                        FormLabel { text: FormBridge.installer ? "Data left untouched (not included in backups)" : "Keep when updating: your data and settings, not program files"; }
 
                         if FormBridge.preserve-items.length == 0 : Text {
                             text: "No other files in this folder.";
@@ -440,7 +454,9 @@ export component AppForm inherits VerticalLayout {
                         }
 
                         if FormBridge.exe-required || FormBridge.preserve-items.length == 0 : Text {
-                            text: "If the app later saves settings in this folder, open Edit and check them here; otherwise the next update will delete them.";
+                            text: FormBridge.installer
+                                ? "The installer manages files in this folder; data listed here is left alone and not backed up."
+                                : "If the app later saves settings in this folder, open Edit and check them here; otherwise the next update will delete them.";
                             font-family: Theme.font-ui;
                             font-size: 11.5px;
                             color: Theme.warn;
@@ -540,6 +556,191 @@ export component AppForm inherits VerticalLayout {
                         }
                     }
 
+                    if FormBridge.exe-package : VerticalLayout {
+                        spacing: 5px;
+
+                        FormLabel { text: "How is this .exe used?"; }
+
+                        SelectableRow {
+                            label: "Portable executable - replace the file";
+                            selected: !FormBridge.installer;
+                            clicked => {
+                                FormBridge.use-portable();
+                            }
+                        }
+
+                        SelectableRow {
+                            label: "Installer - run the downloaded .exe";
+                            selected: FormBridge.installer;
+                            clicked => {
+                                FormBridge.use-installer();
+                            }
+                        }
+
+                        if FormBridge.installer-suggested : Text {
+                            text: "This file name looks like an installer. Pick Installer if it installs the app instead of being the app itself.";
+                            font-family: Theme.font-ui;
+                            font-size: 11.5px;
+                            color: Theme.text-muted;
+                            wrap: word-wrap;
+                        }
+
+                        if FormBridge.installer : VerticalLayout {
+                            spacing: 5px;
+
+                            FormLabel { text: "Installer type"; }
+
+                            SelectableRow {
+                                label: "Detect automatically - Inno Setup or NSIS";
+                                selected: FormBridge.installer-kind == "auto";
+                                clicked => {
+                                    FormBridge.set-installer-kind("auto");
+                                }
+                            }
+
+                            SelectableRow {
+                                label: "Inno Setup";
+                                selected: FormBridge.installer-kind == "inno";
+                                clicked => {
+                                    FormBridge.set-installer-kind("inno");
+                                }
+                            }
+
+                            SelectableRow {
+                                label: "NSIS";
+                                selected: FormBridge.installer-kind == "nsis";
+                                clicked => {
+                                    FormBridge.set-installer-kind("nsis");
+                                }
+                            }
+
+                            SelectableRow {
+                                label: "Custom arguments";
+                                selected: FormBridge.installer-kind == "custom";
+                                clicked => {
+                                    FormBridge.set-installer-kind("custom");
+                                }
+                            }
+                        }
+
+                        if FormBridge.installer : VerticalLayout {
+                            spacing: 5px;
+
+                            FormLabel { text: "Run mode"; }
+
+                            SelectableRow {
+                                label: "Silent - unattended (recommended)";
+                                selected: FormBridge.installer-silent;
+                                clicked => {
+                                    FormBridge.set-installer-silent(true);
+                                }
+                            }
+
+                            SelectableRow {
+                                label: "Interactive - show the installer wizard";
+                                selected: !FormBridge.installer-silent;
+                                clicked => {
+                                    FormBridge.set-installer-silent(false);
+                                }
+                            }
+                        }
+
+                        if FormBridge.installer : HorizontalLayout {
+                            spacing: 8px;
+
+                            FormLabel {
+                                text: "Install target";
+                                vertical-alignment: center;
+                            }
+
+                            Text {
+                                horizontal-stretch: 1;
+                                text: FormBridge.has-folder ? FormBridge.folder-text : "No folder selected";
+                                font-family: Theme.font-mono;
+                                font-size: 11px;
+                                color: Theme.text-muted;
+                                vertical-alignment: center;
+                                overflow: elide;
+                            }
+                        }
+
+                        if FormBridge.installer : VerticalLayout {
+                            spacing: 5px;
+
+                            FormLabel { text: "Arguments preview"; }
+
+                            Rectangle {
+                                background: Theme.card-inner;
+                                border-width: 1px;
+                                border-color: Theme.border-subtle;
+                                border-radius: Theme.radius-btn;
+
+                                VerticalLayout {
+                                    padding-top: 8px;
+                                    padding-bottom: 8px;
+                                    padding-left: 10px;
+                                    padding-right: 10px;
+
+                                    Text {
+                                        text: FormBridge.installer-preview;
+                                        font-family: Theme.font-mono;
+                                        font-size: 11px;
+                                        color: Theme.text-muted;
+                                        wrap: word-wrap;
+                                    }
+                                }
+                            }
+                        }
+
+                        if FormBridge.installer : VerticalLayout {
+                            spacing: 5px;
+
+                            FormLabel {
+                                text: FormBridge.installer-kind == "custom"
+                                    ? "Custom arguments (must include {folder})"
+                                    : "Override arguments (advanced, optional)";
+                            }
+
+                            FormInput {
+                                text <=> FormBridge.installer-args;
+                                placeholder: FormBridge.installer-kind == "custom"
+                                    ? "/S /D={folder}  or  /VERYSILENT /DIR=\"{folder}\""
+                                    : "Leave empty to use the preset above";
+                                edited(t) => {
+                                    FormBridge.installer-args-edited(t);
+                                }
+                            }
+
+                            Text {
+                                text: "Any custom arguments must include {folder} so the installer targets the app folder above. Exit codes 3010 and 1641 count as success with a restart reminder.";
+                                font-family: Theme.font-ui;
+                                font-size: 11px;
+                                color: Theme.text-dim;
+                                wrap: word-wrap;
+                            }
+                        }
+
+                        if FormBridge.installer : Rectangle {
+                            background: #1e1c18;
+                            border-width: 1px;
+                            border-color: #f59e0b59;
+                            border-radius: Theme.radius-btn;
+
+                            VerticalLayout {
+                                padding: 10px;
+                                spacing: 4px;
+
+                                Text {
+                                    text: "Updates will download and run this installer into the app folder above. If the installer cannot be directed to that folder, the update stops before running it. Only files in the app folder are backed up; changes outside it (registry, services, other folders) cannot be rolled back.";
+                                    font-family: Theme.font-ui;
+                                    font-size: 11.5px;
+                                    color: Theme.warn;
+                                    wrap: word-wrap;
+                                }
+                            }
+                        }
+                    }
+
                     if FormBridge.fixed-name : Text {
                         text: "Version not found in this file name: updates only work if every release uses this same name.";
                         font-family: Theme.font-ui;
@@ -593,9 +794,17 @@ export component AppForm inherits VerticalLayout {
                             }
                         }
                     }
+
+                    if FormBridge.installer : Text {
+                        text: "Display name is only a label inside craft-updater; it does not change the app's name, Start menu entry or install folder.";
+                        font-family: Theme.font-ui;
+                        font-size: 11px;
+                        color: Theme.text-dim;
+                        wrap: word-wrap;
+                    }
                 }
 
-                if FormBridge.has-folder : Rectangle {
+                if FormBridge.has-folder && !FormBridge.installer : Rectangle {
                     background: #1e1c18;
                     border-width: 1px;
                     border-color: #f59e0b59;
@@ -616,6 +825,35 @@ export component AppForm inherits VerticalLayout {
 
                         Text {
                             text: "Protected: " + FormBridge.protected-text;
+                            font-family: Theme.font-ui;
+                            font-size: 11.5px;
+                            color: Theme.text-muted;
+                            wrap: word-wrap;
+                        }
+                    }
+                }
+
+                if FormBridge.has-folder && FormBridge.installer : Rectangle {
+                    background: #1e1c18;
+                    border-width: 1px;
+                    border-color: #f59e0b59;
+                    border-radius: Theme.radius-btn;
+
+                    VerticalLayout {
+                        padding: 10px;
+                        spacing: 4px;
+
+                        Text {
+                            text: "Installer mode: updates run the installer into this folder; arguments are chosen automatically.";
+                            font-family: Theme.font-ui;
+                            font-size: 12px;
+                            font-weight: 600;
+                            color: Theme.warn;
+                            wrap: word-wrap;
+                        }
+
+                        Text {
+                            text: "Left untouched and not in backups: " + FormBridge.protected-text;
                             font-family: Theme.font-ui;
                             font-size: 11.5px;
                             color: Theme.text-muted;
